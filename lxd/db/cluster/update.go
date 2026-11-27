@@ -138,6 +138,60 @@ var updates = map[int]schema.Update{
 	91: updateFromV90,
 	92: updateFromV91,
 	93: updateFromV92,
+	94: updateFromV93,
+}
+
+// updateFromV93 adds the tables that record the resource inventory of each cluster member, and the claims on it.
+func updateFromV93(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE resource_types (
+	id INTEGER PRIMARY KEY NOT NULL,
+	name TEXT NOT NULL,
+	UNIQUE (name)
+);
+
+CREATE TABLE nodes_resource_inventory (
+	id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+	node_id INTEGER NOT NULL,
+	resource_type_id INTEGER NOT NULL,
+	group_key TEXT NOT NULL,
+	pci_address TEXT NOT NULL DEFAULT '',
+	mig_gi INTEGER,
+	mig_ci INTEGER,
+	numa_node INTEGER NOT NULL,
+	capacity INTEGER NOT NULL,
+	overcommit INTEGER NOT NULL DEFAULT 100,
+	attributes TEXT NOT NULL DEFAULT '{}',
+	FOREIGN KEY (node_id) REFERENCES nodes (id) ON DELETE CASCADE,
+	FOREIGN KEY (resource_type_id) REFERENCES resource_types (id),
+	UNIQUE (node_id, resource_type_id, group_key)
+);
+
+CREATE TABLE instance_resource_usage (
+	id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+	node_resource_inventory_id INTEGER NOT NULL,
+	quantity INTEGER NOT NULL DEFAULT 1,
+	instance_id INTEGER NOT NULL,
+	device TEXT NOT NULL DEFAULT '',
+	attributes TEXT NOT NULL DEFAULT '{}',
+	FOREIGN KEY (node_resource_inventory_id) REFERENCES nodes_resource_inventory (id) ON DELETE CASCADE,
+	FOREIGN KEY (instance_id) REFERENCES instances (id)
+);
+
+CREATE INDEX instance_resource_usage_instance_id_idx ON instance_resource_usage (instance_id);
+CREATE INDEX instance_resource_usage_node_resource_inventory_id_idx ON instance_resource_usage (node_resource_inventory_id);
+
+INSERT INTO resource_types (id, name) VALUES
+	(1, 'gpu_mig'),
+	(2, 'gpu_physical'),
+	(3, 'gpu_sriov'),
+	(4, 'nic_accel'),
+	(5, 'cpu_dedicated'),
+	(6, 'cpu_shared'),
+	(7, 'cpu_reserved'),
+	(8, 'cpu_excluded');
+`)
+	return err
 }
 
 func updateFromV92(ctx context.Context, tx *sql.Tx) error {

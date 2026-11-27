@@ -1374,3 +1374,51 @@ WHERE l.name = ?`, "auto-migrated-002").Scan(&storedCert))
 	require.Equal(t, int64(0), autoUpdateForImage("lxd-source-badcert"))
 	require.Equal(t, int64(0), autoUpdateForImage("direct-source"))
 }
+
+func TestUpdateFromV93(t *testing.T) {
+	schema := Schema()
+	db, err := schema.ExerciseUpdate(94, func(db *sql.DB) {
+		_, err := db.Exec(`
+INSERT INTO nodes (id, name, description, address, schema, api_extensions, arch) VALUES (1, 'n1', '', '10.0.0.1', 1, 1, 2);
+INSERT INTO instances (id, node_id, name, architecture, type, project_id, description) VALUES (1, 1, 'c1', 2, 0, 1, '');
+`)
+		require.NoError(t, err)
+	})
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, err = db.ExecContext(t.Context(), "PRAGMA foreign_keys=ON")
+	require.NoError(t, err)
+
+	exec := func(stmt string) error {
+		_, err := db.ExecContext(t.Context(), stmt)
+		return err
+	}
+
+	count := func(table string) int {
+		t.Helper()
+
+		var n int
+		require.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM "+table).Scan(&n))
+
+		return n
+	}
+
+	require.Equal(t, 8, count("resource_types"))
+
+	require.NoError(t, exec("INSERT INTO nodes_resource_inventory (id, node_id, resource_type_id, group_key, numa_node, capacity) VALUES (1, 1, 4, 'numa0', 0, 8)"))
+	require.Error(t, exec("INSERT INTO nodes_resource_inventory (node_id, resource_type_id, group_key, numa_node, capacity) VALUES (1, 4, 'numa0', 0, 8)"), "A group key must be unique for each member and resource type")
+	require.Error(t, exec("INSERT INTO nodes_resource_inventory (node_id, resource_type_id, group_key, numa_node, capacity) VALUES (1, 99, 'numa1', 1, 8)"), "The resource type must exist")
+	require.Error(t, exec("INSERT INTO nodes_resource_inventory (node_id, resource_type_id, group_key, capacity) VALUES (1, 4, 'numa1', 8)"), "The NUMA node must be set")
+
+	require.NoError(t, exec("INSERT INTO instance_resource_usage (node_resource_inventory_id, instance_id, device) VALUES (1, 1, 'eth0')"))
+
+	// The deletion of an instance that still holds a claim must fail.
+	require.Error(t, exec("DELETE FROM instances WHERE id = 1"))
+
+	// The removal of a member removes its inventory and the claims on that inventory.
+	require.NoError(t, exec("DELETE FROM nodes_resource_inventory WHERE id = 1"))
+	require.Equal(t, 0, count("instance_resource_usage"))
+	require.NoError(t, exec("DELETE FROM instances WHERE id = 1"))
+}

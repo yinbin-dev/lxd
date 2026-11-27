@@ -251,6 +251,12 @@ INSERT INTO nodes_cluster_groups (node_id, group_id) VALUES(1, 1);
 				return err
 			}
 
+			// Resource types of the cluster member inventory
+			err = createResourceTypes(ctx, tx)
+			if err != nil {
+				return err
+			}
+
 			return nil
 		})
 		if err != nil {

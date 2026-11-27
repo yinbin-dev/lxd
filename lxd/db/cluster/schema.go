@@ -219,6 +219,18 @@ CREATE TABLE "images_source" (
 	FOREIGN KEY (image_id) REFERENCES "images" (id) ON DELETE CASCADE,
 	FOREIGN KEY (image_registry_id) REFERENCES "image_registries" (id) ON DELETE CASCADE
 );
+CREATE TABLE instance_resource_usage (
+	id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+	node_resource_inventory_id INTEGER NOT NULL,
+	quantity INTEGER NOT NULL DEFAULT 1,
+	instance_id INTEGER NOT NULL,
+	device TEXT NOT NULL DEFAULT '',
+	attributes TEXT NOT NULL DEFAULT '{}',
+	FOREIGN KEY (node_resource_inventory_id) REFERENCES nodes_resource_inventory (id) ON DELETE CASCADE,
+	FOREIGN KEY (instance_id) REFERENCES instances (id)
+);
+CREATE INDEX instance_resource_usage_instance_id_idx ON instance_resource_usage (instance_id);
+CREATE INDEX instance_resource_usage_node_resource_inventory_id_idx ON instance_resource_usage (node_resource_inventory_id);
 CREATE TABLE "instances" (
     id INTEGER primary key AUTOINCREMENT NOT NULL,
     node_id INTEGER NOT NULL,
@@ -535,6 +547,22 @@ CREATE TABLE nodes_failure_domains (
     name TEXT NOT NULL,
     UNIQUE (name)
 );
+CREATE TABLE nodes_resource_inventory (
+	id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+	node_id INTEGER NOT NULL,
+	resource_type_id INTEGER NOT NULL,
+	group_key TEXT NOT NULL,
+	pci_address TEXT NOT NULL DEFAULT '',
+	mig_gi INTEGER,
+	mig_ci INTEGER,
+	numa_node INTEGER NOT NULL,
+	capacity INTEGER NOT NULL,
+	overcommit INTEGER NOT NULL DEFAULT 100,
+	attributes TEXT NOT NULL DEFAULT '{}',
+	FOREIGN KEY (node_id) REFERENCES nodes (id) ON DELETE CASCADE,
+	FOREIGN KEY (resource_type_id) REFERENCES resource_types (id),
+	UNIQUE (node_id, resource_type_id, group_key)
+);
 CREATE TABLE "nodes_roles" (
     node_id INTEGER NOT NULL,
     role INTEGER NOT NULL,
@@ -685,6 +713,11 @@ CREATE TABLE replicators_status (
 );
 CREATE INDEX replicators_status_replicator_id_id ON replicators_status (replicator_id,
     id);
+CREATE TABLE resource_types (
+	id INTEGER PRIMARY KEY NOT NULL,
+	name TEXT NOT NULL,
+	UNIQUE (name)
+);
 CREATE TABLE secrets (
     id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
     entity_type INTEGER NOT NULL,
@@ -881,5 +914,5 @@ CREATE TABLE "warnings" (
 );
 CREATE UNIQUE INDEX warnings_unique_node_id_project_id_entity_type_code_entity_id_type_code ON warnings(IFNULL(node_id, -1), IFNULL(project_id, -1), entity_type_code, entity_id, type_code);
 
-INSERT INTO schema (version, updated_at) VALUES (93, strftime("%s"))
+INSERT INTO schema (version, updated_at) VALUES (94, strftime("%s"))
 `

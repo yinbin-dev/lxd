@@ -36,6 +36,33 @@ func TestBuiltinImageRegistriesMatchStaticRemotes(t *testing.T) {
 	assert.Equal(t, staticSimpleStreams, builtinImageRegistries)
 }
 
+// A database that is created from scratch has the same resource types as an updated database.
+func TestEnsureSchema_FreshResourceTypes(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	err = EnsureSchema(db, "1.2.3.4:666", t.TempDir(), uuid.New().String())
+	require.NoError(t, err)
+
+	rows, err := db.QueryContext(t.Context(), "SELECT id, name FROM resource_types")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = rows.Close() })
+
+	names := map[ResourceType]string{}
+	for rows.Next() {
+		var id ResourceType
+		var name string
+		require.NoError(t, rows.Scan(&id, &name))
+		names[id] = name
+	}
+
+	require.NoError(t, rows.Err())
+	assert.Equal(t, resourceTypeNames, names)
+}
+
 // If the node is not clustered, the schema updates works normally.
 func TestEnsureSchema_NoClustered(t *testing.T) {
 	dir, cleanup := newDir(t)

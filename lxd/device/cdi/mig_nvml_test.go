@@ -86,7 +86,7 @@ func TestListMIGDevices(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			enabled, devices, err := listMIGDevices(test.gpu, "0000:41:00.0")
+			enabled, devices, err := listMIGDevices(test.gpu, "0000:41:00.0", nil)
 			if test.wantErr {
 				require.Error(t, err)
 				return
@@ -97,4 +97,19 @@ func TestListMIGDevices(t *testing.T) {
 			assert.Equal(t, test.wantDevices, devices)
 		})
 	}
+}
+
+func TestListMIGDevicesMatch(t *testing.T) {
+	// The UUID of a sibling that does not match is not read, so its failure does not fail the lookup.
+	failing := &mock.Device{
+		GetGpuInstanceIdFunc:     func() (int, nvml.Return) { return 1, nvml.SUCCESS },
+		GetComputeInstanceIdFunc: func() (int, nvml.Return) { return 0, nvml.SUCCESS },
+		GetUUIDFunc:              func() (string, nvml.Return) { return "", nvml.ERROR_UNKNOWN },
+	}
+
+	gpu := mockGPU(nvml.DEVICE_MIG_ENABLE, nvml.SUCCESS, failing, mockMIGDevice("MIG-b", 2, 0), mockMIGDevice("MIG-c", 3, 0))
+	enabled, devices, err := listMIGDevices(gpu, "0000:41:00.0", func(gi int, ci int) bool { return gi == 2 && ci == 0 })
+	require.NoError(t, err)
+	assert.True(t, enabled)
+	assert.Equal(t, []MIGDevice{{UUID: "MIG-b", GI: 2, CI: 0}}, devices)
 }

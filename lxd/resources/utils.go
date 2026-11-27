@@ -65,6 +65,26 @@ func pathIsDir(path string) bool {
 	return f.IsDir()
 }
 
+// readNUMANode returns the NUMA node in the numa_node file of a device directory, and whether the node is known.
+// The node is unknown when the file does not exist, or when the kernel reports no affinity with a negative value.
+func readNUMANode(devicePath string) (node uint64, known bool, err error) {
+	numaNodePath := filepath.Join(devicePath, "numa_node")
+	if !pathExists(numaNodePath) {
+		return 0, false, nil
+	}
+
+	value, err := readInt(numaNodePath)
+	if err != nil {
+		return 0, false, fmt.Errorf("Failed reading %q: %w", numaNodePath, err)
+	}
+
+	if value < 0 {
+		return 0, false, nil
+	}
+
+	return uint64(value), true, nil
+}
+
 func sysfsNumaNode(path string) (uint64, error) {
 	// List all the directory entries
 	entries, err := os.ReadDir(path)

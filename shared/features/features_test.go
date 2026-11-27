@@ -80,3 +80,21 @@ func TestLoadFromEnvRejectsInvalidNames(t *testing.T) {
 		})
 	}
 }
+
+func TestEnableForTest(t *testing.T) {
+	const feature Feature = "test_feature_a"
+	if IsEnabled(feature) {
+		t.Fatalf("Expected feature %q to be disabled", feature)
+	}
+
+	t.Run("enabled", func(t *testing.T) {
+		EnableForTest(t, feature)
+		if !IsEnabled(feature) {
+			t.Errorf("Expected feature %q to be enabled", feature)
+		}
+	})
+
+	if IsEnabled(feature) {
+		t.Errorf("Expected feature %q to be disabled after the test", feature)
+	}
+}

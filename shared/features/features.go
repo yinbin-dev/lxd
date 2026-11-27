@@ -14,6 +14,7 @@ package features
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"strings"
@@ -44,6 +45,12 @@ var enabledFeaturePrevs = map[Feature]struct{}{}
 //   - the project-wide limits.placement.hosts.max limit on how many distinct hosts an instance's
 //     placement may span
 const FailureDomainPlacement Feature = "failure_domain_placement"
+
+// CapabilityPlacement previews capability-based placement. Enabling it (via
+// LXD_FEATURES=capability_placement) turns on:
+//   - the cluster-wide inventory of the CPUs, GPUs and accelerated NICs of each member
+//   - the claim of that inventory for each instance at placement time
+const CapabilityPlacement Feature = "capability_placement"
 
 func init() {
 	err := loadFromEnv(envVar)
@@ -88,4 +95,14 @@ func IsEnabled(feature Feature) bool {
 	_, found := enabledFeaturePrevs[feature]
 
 	return found
+}
+
+// EnableForTest enables feature until the end of the test or benchmark t.
+func EnableForTest(t interface{ Cleanup(f func()) }, feature Feature) {
+	previous := enabledFeaturePrevs
+	next := make(map[Feature]struct{}, len(previous)+1)
+	maps.Copy(next, previous)
+	next[feature] = struct{}{}
+	enabledFeaturePrevs = next
+	t.Cleanup(func() { enabledFeaturePrevs = previous })
 }

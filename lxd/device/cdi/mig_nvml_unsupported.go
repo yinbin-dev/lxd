@@ -10,3 +10,8 @@ import (
 func MIGDeviceUUID(pciAddress string, gi, ci int) (string, error) {
 	return "", errors.New("MIG NVML operations not supported on this platform")
 }
+
+// ListMIGDevices reports MIG mode as disabled on this platform.
+func ListMIGDevices(pciAddress string) (enabled bool, devices []MIGDevice, err error) {
+	return false, nil, nil
+}

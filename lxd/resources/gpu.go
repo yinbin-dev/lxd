@@ -186,16 +186,13 @@ func gpuAddDeviceInfo(devicePath string, nvidiaCards map[string]*api.ResourcesGP
 	}
 
 	// NUMA node
-	numaNodePath := filepath.Join(devicePath, "numa_node")
-	if pathExists(numaNodePath) {
-		numaNode, err := readInt(numaNodePath)
-		if err != nil {
-			return fmt.Errorf("Failed reading %q: %w", numaNodePath, err)
-		}
+	numaNode, numaKnown, err := readNUMANode(devicePath)
+	if err != nil {
+		return err
+	}
 
-		if numaNode > 0 {
-			card.NUMANode = uint64(numaNode)
-		}
+	if numaKnown {
+		card.NUMANode = numaNode
 	}
 
 	deviceUSBPath := filepath.Join(devicePath, "device", "busnum")

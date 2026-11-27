@@ -67,16 +67,13 @@ func GetPCI() (*api.ResourcesPCI, error) {
 		}
 
 		// Get NUMA node
-		numaNodePath := filepath.Join(devicePath, "numa_node")
-		if pathExists(numaNodePath) {
-			numaNode, err := readInt(numaNodePath)
-			if err != nil {
-				return nil, fmt.Errorf("Failed reading %q: %w", numaNodePath, err)
-			}
+		numaNode, numaKnown, err := readNUMANode(devicePath)
+		if err != nil {
+			return nil, err
+		}
 
-			if numaNode > 0 {
-				device.NUMANode = uint64(numaNode)
-			}
+		if numaKnown {
+			device.NUMANode = numaNode
 		}
 
 		// Get PCI address

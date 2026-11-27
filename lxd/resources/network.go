@@ -85,16 +85,13 @@ func networkAddDeviceInfo(devicePath string, pciDB *pcidb.PCIDB, uname unix.Utsn
 	}
 
 	// NUMA node
-	numaNodePath := filepath.Join(deviceDeviceDir, "numa_node")
-	if pathExists(numaNodePath) {
-		numaNode, err := readInt(numaNodePath)
-		if err != nil {
-			return fmt.Errorf("Failed reading %q: %w", numaNodePath, err)
-		}
+	numaNode, numaKnown, err := readNUMANode(deviceDeviceDir)
+	if err != nil {
+		return err
+	}
 
-		if numaNode > 0 {
-			card.NUMANode = uint64(numaNode)
-		}
+	if numaKnown {
+		card.NUMANode = numaNode
 	}
 
 	// USB address

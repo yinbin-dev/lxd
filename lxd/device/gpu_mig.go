@@ -140,6 +140,13 @@ func (d *gpuMIG) validateEnvironment() error {
 // migCDIID resolves the CDI identifier for the MIG device from the device config.
 // It handles three cases: a direct CDI "id", a "mig.uuid", or a "mig.gi"+"mig.ci" pair.
 func (d *gpuMIG) migCDIID() (cdi.ID, error) {
+	// The MIG device that the capability claim holds comes first. Its UUID names one MIG device, so no parent GPU
+	// lookup is necessary.
+	unit, ok := d.claimedUnit()
+	if ok && unit.GIUUID != "" {
+		return cdi.ID{Vendor: cdi.NVIDIA, Class: cdi.MIG, Name: unit.GIUUID}, nil
+	}
+
 	// Case 1: direct CDI "id".
 	if d.config["id"] != "" {
 		cdiID, err := cdi.ToCDI(d.config["id"])

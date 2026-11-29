@@ -166,9 +166,16 @@ func (d *gpuSRIOV) getParentPCIAddresses() ([]string, error) {
 
 	parentPCIAddresses := make([]string, 0, len(gpus.Cards))
 
+	// The capability claim debits one NUMA node. Only the GPUs on that node can serve the device.
+	claimNode, hasClaimNode := d.claimedNUMANode()
+
 	for _, gpu := range gpus.Cards {
 		// Skip any cards that are not selected.
 		if !gpuSelected(d.Config(), gpu) {
+			continue
+		}
+
+		if hasClaimNode && int64(gpu.NUMANode) != claimNode {
 			continue
 		}
 

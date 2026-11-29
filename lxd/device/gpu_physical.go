@@ -161,9 +161,16 @@ func (d *gpuPhysical) startContainer() (*deviceConfig.RunConfig, error) {
 	sawNvidia := false
 	found := false
 
+	// The capability claim debits one NUMA node. Only the GPUs on that node can serve the device.
+	claimNode, hasClaimNode := d.claimedNUMANode()
+
 	for _, gpu := range gpus.Cards {
 		// Skip any cards that are not selected.
 		if !gpuSelected(d.Config(), gpu) {
+			continue
+		}
+
+		if hasClaimNode && int64(gpu.NUMANode) != claimNode {
 			continue
 		}
 
@@ -274,9 +281,16 @@ func (d *gpuPhysical) startVM() (*deviceConfig.RunConfig, error) {
 	saveData := make(map[string]string)
 	var pciAddress string
 
+	// The capability claim debits one NUMA node. Only the GPUs on that node can serve the device.
+	claimNode, hasClaimNode := d.claimedNUMANode()
+
 	for _, gpu := range gpus.Cards {
 		// Skip any cards that are not selected.
 		if !gpuSelected(d.Config(), gpu) {
+			continue
+		}
+
+		if hasClaimNode && int64(gpu.NUMANode) != claimNode {
 			continue
 		}
 

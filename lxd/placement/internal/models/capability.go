@@ -122,6 +122,18 @@ type ClaimRung struct {
 	GPUs          bool // True when all preferred gpu devices get a unit, false when none do.
 }
 
+// Preferred returns the number of the count preferred devices of family that get a unit at the rung.
+func (r ClaimRung) Preferred(family *UnitFamily, count int) int {
+	switch {
+	case family == FamilyGPU && r.GPUs:
+		return count
+	case family == FamilyNIC:
+		return r.NICs
+	}
+
+	return 0
+}
+
 // PlannedUnit is one unit of a claim plan: an inventory row, the quantity, and the device.
 type PlannedUnit struct {
 	InventoryID  int64

@@ -1,6 +1,8 @@
 package models
 
 import (
+	"slices"
+
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 )
 
@@ -11,6 +13,9 @@ type CPUPool interface {
 
 	// Free returns the CPUs of the pool that node can still give out.
 	Free(capacity dbCluster.MemberCapacity, node int64) int64
+
+	// Take adds count CPUs of the pool on node to plan.
+	Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity, node int64, count int64)
 }
 
 // CPUPools returns the dedicated pool and the shared pool.
@@ -30,7 +35,9 @@ func PoolNamed(name string) CPUPool {
 }
 
 // dedicatedPool gives CPU IDs that one instance holds exclusively.
-type dedicatedPool struct{}
+type dedicatedPool struct {
+	free []dbCluster.FreeCPU // The free dedicated CPUs that the plan did not take, after the first Take.
+}
 
 // Name returns "dedicated".
 func (*dedicatedPool) Name() string {
@@ -49,6 +56,17 @@ func (*dedicatedPool) Free(capacity dbCluster.MemberCapacity, node int64) int64 
 	return free
 }
 
+// Take adds count free dedicated CPUs of node to plan, from as few domains as possible at each cache level.
+func (p *dedicatedPool) Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity, node int64, count int64) {
+	if p.free == nil {
+		p.free = slices.Clone(capacity.DedicatedFree)
+	}
+
+	cpus := PickCPUs(dedicatedSlots(p.free, node), int(count), false)
+	p.free = slices.DeleteFunc(p.free, func(cpu dbCluster.FreeCPU) bool { return slices.Contains(cpus, cpu.CPU) })
+	plan.DedicatedCPUs = append(plan.DedicatedCPUs, cpus...)
+}
+
 // sharedPool gives a count of CPUs on a NUMA node that many instances share.
 type sharedPool struct{}
 
@@ -62,6 +80,27 @@ func (sharedPool) Free(capacity dbCluster.MemberCapacity, node int64) int64 {
 	for _, shared := range capacity.Shared {
 		if shared.NUMANode == node {
 			return shared.Headroom()
+		}
+	}
+
+	return 0
+}
+
+// Take adds count of the shared capacity of node to plan.
+func (sharedPool) Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity, node int64, count int64) {
+	plan.Units = append(plan.Units, PlannedUnit{
+		InventoryID:  sharedInventoryID(capacity, node),
+		ResourceType: dbCluster.ResourceTypeCPUShared,
+		NUMANode:     node,
+		Quantity:     count,
+	})
+}
+
+// sharedInventoryID returns the ID of the cpu_shared inventory row of node.
+func sharedInventoryID(capacity dbCluster.MemberCapacity, node int64) int64 {
+	for _, shared := range capacity.Shared {
+		if shared.NUMANode == node {
+			return shared.InventoryID
 		}
 	}
 

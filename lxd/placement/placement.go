@@ -69,6 +69,16 @@ func PoolOf(claim dbCluster.InstanceClaim) CPUPool {
 	return models.PoolOf(claim)
 }
 
+// CPUSlot is one CPU that PickCPUs can take, with its domains in the cache hierarchy of its NUMA node.
+type CPUSlot = models.CPUSlot
+
+// PickCPUs returns count CPUs of slots, the available CPUs of one NUMA node, from as few domains as possible at each
+// cache level, the outer level first. With leastLoad, two equal domains go in the order of the load of the CPUs that
+// the pick takes, else in the order of their available CPUs (best fit).
+func PickCPUs(slots []CPUSlot, count int, leastLoad bool) []int64 {
+	return models.PickCPUs(slots, count, leastLoad)
+}
+
 // CPU pools that PoolOf returns.
 const (
 	CPUPoolShared    = models.CPUPoolShared

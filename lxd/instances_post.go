@@ -1535,6 +1535,7 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
 	var targetMemberInfo *db.NodeInfo
 	var targetGroupName string
 	var placementGroupName string
+	var claimPlan *placement.ClaimPlan
 	var imageAuthorizationChecker func(ctx context.Context) error
 	var imageRegistry *api.ImageRegistry
 	var remoteServer lxd.ImageServer
@@ -1869,8 +1870,15 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
 			remoteImage:   remoteImage,
 		}
 
+		if !clusterNotification {
+			createInput.capability, err = instancesPostCapability(s, &req, profiles)
+			if err != nil {
+				return err
+			}
+		}
+
 		if s.ServerClustered && !clusterNotification && targetMemberInfo == nil {
-			targetMemberInfo, placementGroupName, err = instancesPostPlace(ctx, s, tx, createInput, sourceInst, allMembers, targetGroupName)
+			targetMemberInfo, claimPlan, placementGroupName, err = instancesPostPlace(ctx, s, tx, createInput, sourceInst, allMembers, targetGroupName)
 			if err != nil {
 				return err
 			}
@@ -1882,6 +1890,22 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
 					return api.StatusErrorf(http.StatusConflict, "%w", err)
 				}
 
+				return err
+			}
+
+			claimPlan, err = instancesPostPlanTarget(ctx, tx, *targetMemberInfo, createInput.capability)
+			if err != nil {
+				return err
+			}
+		} else if !clusterNotification && createInput.capability != nil {
+			// A server that is not clustered claims on its own member.
+			localMember, err := tx.GetNodeByID(ctx, tx.GetNodeID())
+			if err != nil {
+				return err
+			}
+
+			claimPlan, err = instancesPostPlanTarget(ctx, tx, localMember, createInput.capability)
+			if err != nil {
 				return err
 			}
 		}
@@ -1915,7 +1939,14 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
 				clusterGroup = targetGroupName
 			}
 
+			// The row records each preferred device that gets no unit, and the claim follows the row.
+			req.Config = instancesPostRecordUnmet(req.Config, claimPlan)
 			createReq, err = instancesPostCreateRecord(ctx, s, tx, createInput, sourceImage, targetMemberInfo, clusterGroup)
+			if err != nil {
+				return err
+			}
+
+			err = placement.WriteClaim(ctx, tx, claimPlan, int64(createReq.ID))
 			if err != nil {
 				return err
 			}

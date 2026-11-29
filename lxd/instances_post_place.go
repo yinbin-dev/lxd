@@ -20,6 +20,7 @@ import (
 	"github.com/canonical/lxd/lxd/response"
 	"github.com/canonical/lxd/lxd/state"
 	"github.com/canonical/lxd/shared/api"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/logger"
 	"github.com/canonical/lxd/shared/osarch"
 )
@@ -39,6 +40,9 @@ type instancesPostCreateInput struct {
 	// imageRef is the alias or the fingerprint of the source image.
 	imageRef string
 
+	// capability is the capability requirement of the new instance, or nil when capability placement is off.
+	capability *placement.CapabilityRequirement
+
 	// remoteImage is what the image registry tells about the source image.
 	remoteImage instance.RemoteImage
 }
@@ -46,11 +50,11 @@ type instancesPostCreateInput struct {
 // instancesPostPlace selects the cluster member for a new instance. It filters the members on the architectures of
 // the source, the cluster group of the target, and the cluster groups that the project permits, and then applies the
 // placement group of the instance. It also returns the name of the placement group.
-func instancesPostPlace(ctx context.Context, s *state.State, tx *db.ClusterTx, in instancesPostCreateInput, sourceInst *dbCluster.Instance, allMembers []db.NodeInfo, targetGroupName string) (*db.NodeInfo, string, error) {
+func instancesPostPlace(ctx context.Context, s *state.State, tx *db.ClusterTx, in instancesPostCreateInput, sourceInst *dbCluster.Instance, allMembers []db.NodeInfo, targetGroupName string) (*db.NodeInfo, *placement.ClaimPlan, string, error) {
 	// Determine which cluster members are suitable for this instance based on its image architecture.
 	architectures, err := instance.SuitableArchitectures(ctx, tx, in.targetProject.Name, sourceInst, in.imageRef, *in.req, in.remoteImage)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 
 	// If no architectures have been ascertained from the source then use the default
@@ -64,7 +68,7 @@ func instancesPostPlace(ctx context.Context, s *state.State, tx *db.ClusterTx, i
 		if defaultArch != "" {
 			defaultArchID, err := osarch.ArchitectureId(defaultArch)
 			if err != nil {
-				return nil, "", err
+				return nil, nil, "", err
 			}
 
 			architectures = append(architectures, defaultArchID)
@@ -77,34 +81,34 @@ func instancesPostPlace(ctx context.Context, s *state.State, tx *db.ClusterTx, i
 
 	candidateMembers, err := tx.GetCandidateMembers(ctx, allMembers, architectures, targetGroupName, clusterGroupsAllowed, s.GlobalConfig.OfflineThreshold())
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 
 	expandedConfig := instancetype.ExpandInstanceConfig(s.GlobalConfig.Dump(), in.req.Config, in.profiles)
 	placementGroupName := expandedConfig["placement.group"]
-	targetMemberInfo, err := instancesPostSelectClusterMember(ctx, tx, placementGroupName, candidateMembers, in.targetProject, s.GlobalConfig.ExcludedFailureDomains())
+	targetMemberInfo, plan, err := instancesPostSelectClusterMember(ctx, tx, placementGroupName, candidateMembers, in.targetProject, s.GlobalConfig.ExcludedFailureDomains(), in.capability)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 
-	return targetMemberInfo, placementGroupName, nil
+	return targetMemberInfo, plan, placementGroupName, nil
 }
 
 // instancesPostSelectClusterMember determines which cluster member to use for placing an
 // instance, applying the placement group's policy/rigor and the project's
 // limits.placement.hosts.max bound. Among the remaining candidates, the member with the fewest
-// existing instances is selected.
-func instancesPostSelectClusterMember(ctx context.Context, tx *db.ClusterTx, placementGroupName string, candidateMembers []db.NodeInfo, instProject *api.Project, excludedFailureDomains []string) (*db.NodeInfo, error) {
+// existing instances is selected. It also returns the claim plan of capability on that member, or nil.
+func instancesPostSelectClusterMember(ctx context.Context, tx *db.ClusterTx, placementGroupName string, candidateMembers []db.NodeInfo, instProject *api.Project, excludedFailureDomains []string, capability *placement.CapabilityRequirement) (*db.NodeInfo, *placement.ClaimPlan, error) {
 	var apiPlacementGroup *api.PlacementGroup
 	if placementGroupName != "" {
 		placementGroup, err := dbCluster.GetPlacementGroup(ctx, tx.Tx(), placementGroupName, instProject.Name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		configs, err := dbCluster.PlacementGroupsConfigStore().GetByEntityIDs(ctx, tx.Tx(), placementGroup.Row.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		apiPlacementGroup = placementGroup.ToAPI(configs)
@@ -112,12 +116,55 @@ func instancesPostSelectClusterMember(ctx context.Context, tx *db.ClusterTx, pla
 
 	// Cluster-group filtering already happened upstream, via GetCandidateMembers's own
 	// targetClusterGroup parameter, so no cluster group is passed here.
-	selected, _, err := placement.PlaceInstance(ctx, tx, placement.Request{
+	selected, plan, err := placement.PlaceInstance(ctx, tx, placement.Request{
 		Candidates:             candidateMembers,
 		PlacementGroup:         apiPlacementGroup,
 		ExcludedFailureDomains: excludedFailureDomains,
 		Project:                *instProject,
+		Capability:             capability,
 	})
+	if err != nil {
+		if errors.Is(err, placement.ErrNoEligibleCandidate) {
+			return nil, nil, api.StatusErrorf(http.StatusConflict, "%w", err)
+		}
+
+		return nil, nil, err
+	}
+
+	return selected, plan, nil
+}
+
+// instancesPostCapability returns the capability requirement of a new instance from its request and its profiles,
+// or nil when capability placement is off.
+func instancesPostCapability(s *state.State, req *api.InstancesPost, profiles []api.Profile) (*placement.CapabilityRequirement, error) {
+	if !features.IsEnabled(features.CapabilityPlacement) {
+		return nil, nil
+	}
+
+	instanceType := instancetype.Container
+	if req.Type == api.InstanceTypeVM {
+		instanceType = instancetype.VM
+	}
+
+	expandedConfig := instancetype.ExpandInstanceConfig(s.GlobalConfig.Dump(), req.Config, profiles)
+	expandedDevices := instancetype.ExpandInstanceDevices(deviceConfig.NewDevices(req.Devices), profiles)
+
+	capability, err := placement.DeriveCapabilityRequirement(instanceType, expandedConfig, expandedDevices)
+	if err != nil {
+		return nil, api.StatusErrorf(http.StatusBadRequest, "Invalid capability requirement: %w", err)
+	}
+
+	return capability, nil
+}
+
+// instancesPostPlanTarget returns the claim plan of capability on target, a member that the client selected or the
+// local member of a server that is not clustered. The error is a conflict when target cannot supply a required unit.
+func instancesPostPlanTarget(ctx context.Context, tx *db.ClusterTx, target db.NodeInfo, capability *placement.CapabilityRequirement) (*placement.ClaimPlan, error) {
+	if capability == nil {
+		return nil, nil
+	}
+
+	plan, err := placement.PlanClaim(ctx, tx, target, placement.Request{Capability: capability})
 	if err != nil {
 		if errors.Is(err, placement.ErrNoEligibleCandidate) {
 			return nil, api.StatusErrorf(http.StatusConflict, "%w", err)
@@ -126,7 +173,27 @@ func instancesPostSelectClusterMember(ctx context.Context, tx *db.ClusterTx, pla
 		return nil, err
 	}
 
-	return selected, nil
+	return plan, nil
+}
+
+// instancesPostRecordUnmet adds volatile.<name>.unmet to config for each preferred device that plan does not supply.
+func instancesPostRecordUnmet(config map[string]string, plan *placement.ClaimPlan) map[string]string {
+	if plan == nil || len(plan.Unmet) == 0 {
+		return config
+	}
+
+	out := maps.Clone(config)
+	if out == nil {
+		out = map[string]string{}
+	}
+
+	for device := range plan.Unmet {
+		if device != "" {
+			out["volatile."+device+".unmet"] = "true"
+		}
+	}
+
+	return out
 }
 
 // selectImageFingerprint returns the fingerprint and the architecture of the registry image in remote that a member

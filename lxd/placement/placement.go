@@ -53,6 +53,9 @@ type CapabilityRequirement = models.CapabilityRequirement
 // ClaimPlan holds the units that placement selected on one member.
 type ClaimPlan = models.ClaimPlan
 
+// UnmetPreference is a preference that a claim plan does not supply.
+type UnmetPreference = models.UnmetPreference
+
 // CPU pools that PoolOf returns.
 const (
 	CPUPoolShared    = models.CPUPoolShared

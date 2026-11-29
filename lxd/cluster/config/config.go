@@ -146,6 +146,18 @@ func (c *Config) ExcludedFailureDomains() []string {
 	return failuredomain.ParseFailureDomains(c.m.GetString("instances.placement.failure_domain.exclude"))
 }
 
+// PlacementGPUReserve returns instances.placement.gpu.reserve: the percentage of the GPU units of each resource
+// type and model in the cluster that LXD keeps for required gpu devices.
+func (c *Config) PlacementGPUReserve() int64 {
+	return c.m.GetInt64("instances.placement.gpu.reserve")
+}
+
+// PlacementNICReserve returns instances.placement.nic.acceleration.reserve: the percentage of the accelerated NIC
+// VFs in the cluster that LXD keeps for required nic devices.
+func (c *Config) PlacementNICReserve() int64 {
+	return c.m.GetInt64("instances.placement.nic.acceleration.reserve")
+}
+
 // MaxStandBy returns the maximum number of standby members in a cluster that
 // will be assigned the stand-by role.
 func (c *Config) MaxStandBy() int64 {
@@ -693,6 +705,27 @@ var ConfigSchema = config.Schema{
 		//  shortdesc: Failure domains excluded from placement
 		"instances.placement.failure_domain.exclude": {Type: config.String},
 
+		// lxdmeta:generate(entities=server; group=miscellaneous; key=instances.placement.gpu.reserve)
+		// The percentage of the GPU units of each resource type and model in the cluster that LXD keeps for required
+		// `gpu` devices. A preferred `gpu` device gets a unit only when the free part stays at this value or more
+		// after the claim. Requires the `capability_placement` feature preview.
+		// ---
+		//  type: integer
+		//  scope: global
+		//  defaultdesc: `50`
+		//  shortdesc: GPU units kept for required devices
+		"instances.placement.gpu.reserve": {Type: config.Int64, Default: "50", Validator: capabilityReserveValidator},
+
+		// lxdmeta:generate(entities=server; group=miscellaneous; key=instances.placement.nic.acceleration.reserve)
+		// The percentage of the accelerated NIC VFs in the cluster that LXD keeps for required `nic` devices.
+		// Requires the `capability_placement` feature preview.
+		// ---
+		//  type: integer
+		//  scope: global
+		//  defaultdesc: `50`
+		//  shortdesc: Accelerated NIC VFs kept for required devices
+		"instances.placement.nic.acceleration.reserve": {Type: config.Int64, Default: "50", Validator: capabilityReserveValidator},
+
 		// lxdmeta:generate(entities=server; group=miscellaneous; key=user.*)
 		//
 		// ---
@@ -1030,4 +1063,18 @@ func maxStandByValidator(value string) error {
 	}
 
 	return nil
+}
+
+// capabilityReserveValidator accepts a whole percentage from 0 to 100 while the capability_placement preview is on,
+// and only the default while it is off.
+func capabilityReserveValidator(value string) error {
+	if !features.IsEnabled(features.CapabilityPlacement) {
+		if value == "" || value == "50" {
+			return nil
+		}
+
+		return errors.New("Requires the capability_placement feature preview")
+	}
+
+	return validate.Optional(validate.IsInRange(0, 100))(value)
 }

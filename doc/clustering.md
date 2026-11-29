@@ -34,6 +34,7 @@ Instances on cluster members can be accessed from and migrated to other members.
 Manage instances </howto/cluster_manage_instance>
 Set up cluster groups </howto/cluster_groups>
 Use placement groups </howto/cluster_placement_groups>
+Use capability-based placement </howto/cluster_capabilities>
 ```
 
 ## Recover clusters or cluster volumes

@@ -1,0 +1,134 @@
+(cluster-capabilities)=
+# How to use capability-based placement
+
+Capability-based placement puts an instance only on a cluster member that has the hardware that the instance needs.
+Placement reads the need from the devices and the limits of the instance.
+It also divides the CPUs of each member into pools and gives dedicated CPUs to the instances that ask for them.
+
+```{note}
+Capability-based placement is a feature preview. Enable it with the `capability_placement` feature preview on each cluster member and on the client (see {ref}`howto-snap-configure-feature-previews`).
+```
+
+## Upgrade a cluster
+
+LXD divides the CPUs of a member into pools when the member joins, or at the first start of the daemon with the feature preview enabled.
+Placement does not give a CPU count or a cpuset to a member without this division.
+
+1. Enable the `capability_placement` feature preview on each member.
+1. Restart the daemon of each member.
+1. Run `lxc cluster capability list` and make sure that each member shows its CPU pools.
+
+## Set the CPU pools of a member
+
+Each member has four CPU pools:
+
+Excluded
+: The CPUs in `resources.cpu.exclude`. LXD never uses them.
+
+Reserved
+: One whole core for the LXD daemon, on a member with 16 or more CPUs that are not excluded.
+
+Dedicated
+: CPUs that one instance holds at a time. `resources.cpu.dedicated` sets the target percentage (default `50`).
+
+Shared
+: CPUs that many instances use. `resources.cpu.shared.overcommit` sets the average number of assignments for each shared CPU (default `1`).
+
+LXD keeps physical cores whole and puts the difference in the shared pool.
+A change to these keys applies only to an evacuated member, at its next daemon start:
+
+1. Evacuate the member: `lxc cluster evacuate <member>`.
+1. Set the keys: `lxc cluster set <member> resources.cpu.dedicated=60`.
+1. Restart the daemon of the member.
+1. Restore the member: `lxc cluster restore <member>`.
+
+`resources.cpu.dedicated.reserve` (default `50`) keeps a part of the dedicated pool for `limits.cpu.pool=dedicated` requests.
+A change to this key applies from the next placement.
+
+## Request dedicated CPUs
+
+Set `limits.cpu` to a CPU count and `limits.cpu.pool` to a pool:
+
+    lxc launch ubuntu:24.04 c1 -c limits.cpu=8 -c limits.cpu.pool=dedicated
+
+`shared` (default)
+: CPUs from the shared pool of the member.
+
+`dedicated`
+: CPUs that no other instance uses. Placement fails when no member has sufficient free dedicated CPUs.
+
+`prefer_dedicated`
+: Dedicated CPUs when a member has them above its reserve, and shared CPUs if not.
+
+A `limits.cpu` cpuset cannot use `dedicated` or `prefer_dedicated`.
+
+With the feature preview, a `limits.cpu` count must be even, so that an instance gets whole cores on a host with two threads in each core.
+A virtual machine without `limits.cpu` gets 2 vCPUs.
+A cpuset can name an odd number of CPUs.
+
+Placement takes the dedicated CPUs of an instance from as few cache domains as possible: first one last-level cache, then as few L2 caches as possible, then whole cores.
+A shared instance with `limits.cpu.pin_strategy=auto` gets its CPUs in the same way, from the shared CPUs with the least load.
+A shared virtual machine without pins runs on all shared CPUs of its NUMA nodes, and the kernel selects the CPU of each vCPU.
+
+## Require or prefer a GPU or an accelerated NIC
+
+A `gpu` device and a `nic` device with `acceleration` are required by default.
+Placement puts the instance only on a member with a free matching unit.
+
+Set `required=false` to make the device preferred:
+
+    lxc config device add c1 gpu0 gpu gputype=physical required=false
+
+When no member can supply the unit, placement puts the instance on a member without it.
+LXD then sets `volatile.gpu0.unmet=true`.
+LXD does not attach a GPU without a unit, and a NIC without a unit starts without acceleration.
+Use a preferred GPU only for software that can run without a GPU.
+
+`instances.placement.gpu.reserve` and `instances.placement.nic.acceleration.reserve` (default `50`) keep a part of the units of the cluster for required devices.
+
+## How placement selects the member
+
+Placement removes each member that cannot supply each required device and the CPUs.
+A placement group then narrows the candidates further. It never adds a member that cannot supply the capability.
+Among the remaining members of the best tier of the placement group, placement prefers, in this order:
+
+1. Dedicated CPUs, for a `prefer_dedicated` request.
+1. All CPUs and devices of the instance on one NUMA node.
+1. The most CPUs on the NUMA node of a required GPU.
+1. Preferred accelerated NICs with a unit.
+1. Preferred GPUs with a unit.
+1. For an instance without a GPU, a member without a free GPU.
+1. The member with the least load.
+
+## Start and stop an instance
+
+An instance holds its units only while it runs.
+A start claims the units on the member of the instance, and a stop releases them.
+A reboot of the instance and `lxc restart` keep the units.
+When the member cannot supply a required unit, the start fails.
+Free units on the member, or move the instance to a member with free units.
+
+During a host shutdown and the autostart that follows, the member gets no new instances.
+Thus, the instances that start again get their units back.
+`lxc cluster list` shows the message `No new instances while instances start or stop` for such a member.
+
+## Change the configuration of an instance
+
+A change to the devices or the limits of a running instance claims and releases units on the member of the instance.
+When the member cannot supply a required unit, LXD rejects the change.
+You cannot add a GPU or an accelerated NIC to a running instance, and a running virtual machine cannot move to a different CPU pool.
+Stop the instance first.
+A change to a stopped instance takes effect at its next start.
+
+## Show the inventory
+
+    lxc cluster capability list
+
+The command shows the GPU, accelerated NIC, and shared CPU inventory of each member, and the CPUs of each pool.
+`GET /1.0/cluster/capabilities` returns the same data.
+
+## Related topics
+
+* {ref}`cluster-placement-groups`
+* {ref}`devices-gpu`
+* {ref}`devices-nic`

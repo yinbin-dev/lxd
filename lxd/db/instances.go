@@ -690,6 +690,13 @@ func (c *ClusterTx) UpdateInstanceNode(ctx context.Context, project string, oldN
 		return fmt.Errorf("Unexpected number of updated rows in instances table: %d", n)
 	}
 
+	// The instance holds its claims on the new member from the selection of that member. Release the claims on
+	// the member that it leaves.
+	err = cluster.ReleaseInstanceClaimsOffNode(ctx, c.tx, int64(instanceID), member.ID)
+	if err != nil {
+		return err
+	}
+
 	// No need to update storage_volumes if the name is identical
 	if newName == oldName {
 		return nil

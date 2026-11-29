@@ -261,13 +261,22 @@ AND COALESCE(
 const memberStateEvacuated = 2
 
 // GetProjectMemberIDs returns the IDs of the cluster members that host an instance of the project.
-// Evacuated members are left out, because they cannot run an instance until they are restored.
-func GetProjectMemberIDs(ctx context.Context, tx *sql.Tx, projectName string) (map[int64]struct{}, error) {
+// Evacuated members are left out, because they cannot run an instance until they are restored. The
+// instances in excludeInstanceIDs do not count.
+func GetProjectMemberIDs(ctx context.Context, tx *sql.Tx, projectName string, excludeInstanceIDs ...int64) (map[int64]struct{}, error) {
 	q := `SELECT DISTINCT instances.node_id
 FROM instances
 JOIN projects ON instances.project_id = projects.id
 JOIN nodes ON instances.node_id = nodes.id
 WHERE projects.name = ? AND nodes.state != ?`
+
+	args := []any{projectName, memberStateEvacuated}
+	if len(excludeInstanceIDs) > 0 {
+		q += " AND instances.id NOT IN " + query.Params(len(excludeInstanceIDs))
+		for _, id := range excludeInstanceIDs {
+			args = append(args, id)
+		}
+	}
 
 	members := make(map[int64]struct{})
 	err := query.Scan(ctx, tx, q, func(scan func(dest ...any) error) error {
@@ -279,7 +288,7 @@ WHERE projects.name = ? AND nodes.state != ?`
 
 		members[nodeID] = struct{}{}
 		return nil
-	}, projectName, memberStateEvacuated)
+	}, args...)
 	if err != nil {
 		return nil, err
 	}

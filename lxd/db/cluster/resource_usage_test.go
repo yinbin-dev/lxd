@@ -82,3 +82,31 @@ func TestClaimAndReleaseUnits(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, hasClaims)
 }
+
+func TestReleaseInstanceClaimsOffNode(t *testing.T) {
+	db := newInventoryTestDB(t)
+	ctx := t.Context()
+
+	_, err := db.ExecContext(ctx, `INSERT INTO nodes (id, name, description, address, schema, api_extensions, arch) VALUES (2, 'n2', '', '10.0.0.2', 1, 1, 2)`)
+	require.NoError(t, err)
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	for _, nodeID := range []int64{1, 2} {
+		require.NoError(t, ReplaceNodeCPUClassification(ctx, tx, nodeID, []CPURow{{CPU: 0, Pool: ResourceTypeCPUDedicated}}, nil))
+		require.NoError(t, ClaimDedicatedCPUs(ctx, tx, nodeID, 1, []int64{0}))
+	}
+
+	// The instance moves to member 2. Its claim on member 1 goes, and its claim on member 2 stays.
+	require.NoError(t, ReleaseInstanceClaimsOffNode(ctx, tx, 1, 2))
+
+	on1, err := NodeHasCPUClaims(ctx, tx, 1)
+	require.NoError(t, err)
+	on2, err := NodeHasCPUClaims(ctx, tx, 2)
+	require.NoError(t, err)
+	assert.False(t, on1)
+	assert.True(t, on2)
+}

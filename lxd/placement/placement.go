@@ -42,6 +42,10 @@ type Request struct {
 	// because they are about to leave it.
 	Evacuation bool
 
+	// MovingID is the ID of an instance that moves away from its member, or 0. It does not count
+	// toward the footprint of its project.
+	MovingID int64
+
 	// Capability is the capability requirement of the instance, or nil. It applies only while the
 	// capability_placement preview is on.
 	Capability *CapabilityRequirement
@@ -91,6 +95,7 @@ func newPlacementArgs(ctx context.Context, tx *db.ClusterTx, req Request) (*mode
 		ExcludedFailureDomains: req.ExcludedFailureDomains,
 		ProjectName:            req.Project.Name,
 		Evacuation:             req.Evacuation,
+		MovingID:               req.MovingID,
 	}
 
 	// The project limit exists only while the failure_domain_placement preview is on.

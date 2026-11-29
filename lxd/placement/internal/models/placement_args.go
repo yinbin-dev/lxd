@@ -32,6 +32,10 @@ type PlacementArgs struct {
 	ProjectName     string
 	ProjectMaxHosts int
 
+	// MovingID is the ID of an instance that moves away from its member, or 0. It does not count toward the
+	// footprint of its project.
+	MovingID int64
+
 	// Capability is the capability requirement of the instance, or nil when capability placement does not apply.
 	Capability *CapabilityRequirement
 

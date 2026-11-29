@@ -196,3 +196,60 @@ func (s *projectFootprintSuite) TestRestrictToProjectFootprintReuseBelowCap() {
 	})
 	s.Require().NoError(err)
 }
+
+// TestMovingInstanceLeavesFootprint confirms that an instance that moves away from its member does
+// not count toward the footprint, unless a different instance of the project stays on that member.
+func (s *projectFootprintSuite) TestMovingInstanceLeavesFootprint() {
+	testCluster, cleanup := db.NewTestCluster(s.T())
+	defer cleanup()
+
+	var source, target db.NodeInfo
+	var movingID int64
+	err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		id, err := tx.CreateNode("member01", "192.0.2.1")
+		s.Require().NoError(err)
+		source = db.NodeInfo{
+			ID:   id,
+			Name: "member01",
+		}
+
+		id, err = tx.CreateNode("member02", "192.0.2.2")
+		s.Require().NoError(err)
+		target = db.NodeInfo{
+			ID:   id,
+			Name: "member02",
+		}
+
+		movingID, err = cluster.CreateInstance(ctx, tx.Tx(), cluster.Instance{
+			Name:    "c1",
+			Node:    source.Name,
+			Project: "default",
+			Type:    instancetype.Container,
+		})
+		s.Require().NoError(err)
+		return nil
+	})
+	s.Require().NoError(err)
+
+	move := func() error {
+		return testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+			args := &models.PlacementArgs{
+				ProjectName:     "default",
+				ProjectMaxHosts: 1,
+				MovingID:        movingID,
+			}
+
+			_, err := filters.FilterByProjectFootprint(ctx, tx, args, models.NewCandidates([]db.NodeInfo{target}))
+			return err
+		})
+	}
+
+	// The only instance of the project moves, so the project uses no member.
+	s.Require().NoError(move())
+
+	// A second instance stays on member01, so member02 is over the limit.
+	createInstance(s.T(), testCluster, "c2", source.Name, "")
+	err = move()
+	_, isNoCandidates := errors.AsType[*filters.NoCandidatesError](err)
+	s.Require().True(isNoCandidates, "Expected a NoCandidatesError, got: %v", err)
+}

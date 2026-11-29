@@ -2167,13 +2167,23 @@ func evacuateClusterSelectTarget(ctx context.Context, s *state.State, inst insta
 			}
 		}
 
-		targetMemberInfo, _, err = placement.PlaceInstance(ctx, tx, placement.Request{
+		var capability *placement.CapabilityRequirement
+		if features.IsEnabled(features.CapabilityPlacement) {
+			capability, err = placement.DeriveCapabilityRequirement(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices())
+			if err != nil {
+				return err
+			}
+		}
+
+		var plan *placement.ClaimPlan
+		targetMemberInfo, plan, err = placement.PlaceInstance(ctx, tx, placement.Request{
 			Candidates:             candidateMembers,
 			PlacementGroup:         apiPlacementGroup,
 			ClusterGroupName:       clusterGroupName,
 			ExcludedFailureDomains: s.GlobalConfig.ExcludedFailureDomains(),
 			Project:                instProject,
 			Evacuation:             true,
+			Capability:             capability,
 		})
 		if err != nil {
 			// If no candidates remain due to placement constraints, signal not found so caller can skip instance during evacuation.
@@ -2184,7 +2194,8 @@ func evacuateClusterSelectTarget(ctx context.Context, s *state.State, inst insta
 			return err
 		}
 
-		return nil
+		// The instance claims on the target when LXD selects it. UpdateInstanceNode releases the source.
+		return instancePostWriteMoveClaim(ctx, tx, inst, plan)
 	})
 	if err != nil {
 		return nil, err

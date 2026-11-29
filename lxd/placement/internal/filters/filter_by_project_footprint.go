@@ -22,7 +22,12 @@ func FilterByProjectFootprint(ctx context.Context, tx *db.ClusterTx, args *model
 		return models.Candidates{}, fmt.Errorf("Invalid project member limit %d", args.ProjectMaxHosts)
 	}
 
-	used, err := cluster.GetProjectMemberIDs(ctx, tx.Tx(), args.ProjectName)
+	var moving []int64
+	if args.MovingID != 0 {
+		moving = append(moving, args.MovingID)
+	}
+
+	used, err := cluster.GetProjectMemberIDs(ctx, tx.Tx(), args.ProjectName, moving...)
 	if err != nil {
 		return models.Candidates{}, fmt.Errorf("Failed loading hosts used by project %q: %w", args.ProjectName, err)
 	}

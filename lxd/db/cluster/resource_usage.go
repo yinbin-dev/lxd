@@ -111,3 +111,11 @@ func ReleaseNodeInstanceClaims(ctx context.Context, tx *sql.Tx, nodeID int64) er
 func ReleaseInstanceClaims(ctx context.Context, tx *sql.Tx, instanceID int64) error {
 	return releaseClaims(ctx, tx, `instance_id = ?`, []any{instanceID}, `instance_id = ?`, []any{instanceID})
 }
+
+// ReleaseInstanceClaimsOffNode releases the claims of instanceID on each member other than nodeID: the usage rows of
+// their inventory, and the dedicated CPUs that the instance holds there.
+func ReleaseInstanceClaimsOffNode(ctx context.Context, tx *sql.Tx, instanceID int64, nodeID int64) error {
+	return releaseClaims(ctx, tx,
+		`instance_id = ? AND node_resource_inventory_id IN (SELECT id FROM nodes_resource_inventory WHERE node_id != ?)`, []any{instanceID, nodeID},
+		`instance_id = ? AND node_id != ?`, []any{instanceID, nodeID})
+}

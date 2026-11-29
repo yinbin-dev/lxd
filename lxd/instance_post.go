@@ -21,6 +21,7 @@ import (
 	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/network"
 	"github.com/canonical/lxd/lxd/operations"
+	"github.com/canonical/lxd/lxd/placement"
 	"github.com/canonical/lxd/lxd/project/limits"
 	"github.com/canonical/lxd/lxd/request"
 	"github.com/canonical/lxd/lxd/response"
@@ -29,6 +30,7 @@ import (
 	"github.com/canonical/lxd/shared"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/entity"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/version"
 )
 
@@ -285,8 +287,22 @@ func instancePost(d *Daemon, r *http.Request) response.Response {
 			}
 
 			err := s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+				if features.IsEnabled(features.CapabilityPlacement) {
+					// With capability placement, a move without a target goes through placement, and claims on
+					// the member that placement selects.
+					targetMemberInfo, err = instancePostPlaceMove(ctx, tx, inst, filteredCandidateMembers, *targetProject)
+					return err
+				}
+
 				targetMemberInfo, err = tx.GetNodeWithLeastInstances(ctx, filteredCandidateMembers)
 				return err
+			})
+			if err != nil {
+				return response.SmartError(err)
+			}
+		} else if features.IsEnabled(features.CapabilityPlacement) && targetMemberInfo.Name != inst.Location() {
+			err := s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
+				return instancePostClaimTarget(ctx, tx, inst, *targetMemberInfo)
 			})
 			if err != nil {
 				return response.SmartError(err)
@@ -1326,4 +1342,85 @@ func checkTargetProjectRestrictions(ctx context.Context, s *state.State, inst in
 	}
 
 	return nil
+}
+
+// instancePostPlaceMove selects the target of a move without a target through placement, and writes the claim of
+// the instance on that member.
+func instancePostPlaceMove(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, candidates []db.NodeInfo, targetProject api.Project) (*db.NodeInfo, error) {
+	capability, err := placement.DeriveCapabilityRequirement(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices())
+	if err != nil {
+		return nil, err
+	}
+
+	target, plan, err := placement.PlaceInstance(ctx, tx, placement.Request{
+		Candidates: candidates,
+		Project:    targetProject,
+		Capability: capability,
+		MovingID:   int64(inst.ID()),
+	})
+	if err != nil {
+		if errors.Is(err, placement.ErrNoEligibleCandidate) {
+			return nil, api.StatusErrorf(http.StatusConflict, "%w", err)
+		}
+
+		return nil, err
+	}
+
+	err = instancePostWriteMoveClaim(ctx, tx, inst, plan)
+	if err != nil {
+		return nil, err
+	}
+
+	return target, nil
+}
+
+// instancePostClaimTarget writes the claim of the instance on target, a member that the client selected for a move.
+func instancePostClaimTarget(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, target db.NodeInfo) error {
+	capability, err := placement.DeriveCapabilityRequirement(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices())
+	if err != nil {
+		return err
+	}
+
+	plan, err := placement.PlanClaim(ctx, tx, target, placement.Request{Capability: capability})
+	if err != nil {
+		if errors.Is(err, placement.ErrNoEligibleCandidate) {
+			return api.StatusErrorf(http.StatusConflict, "%w", err)
+		}
+
+		return err
+	}
+
+	return instancePostWriteMoveClaim(ctx, tx, inst, plan)
+}
+
+// instancePostWriteMoveClaim writes plan for the instance, and replaces its volatile.<name>.unmet keys with the
+// preferred devices that plan does not supply. The claims on the source member stay until UpdateInstanceNode.
+func instancePostWriteMoveClaim(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, plan *placement.ClaimPlan) error {
+	if plan == nil {
+		return nil
+	}
+
+	err := placement.WriteClaim(ctx, tx, plan, int64(inst.ID()))
+	if err != nil {
+		return err
+	}
+
+	changes := map[string]string{}
+	for key := range inst.LocalConfig() {
+		if strings.HasPrefix(key, "volatile.") && strings.HasSuffix(key, ".unmet") {
+			changes[key] = ""
+		}
+	}
+
+	for device := range plan.Unmet {
+		if device != "" {
+			changes["volatile."+device+".unmet"] = "true"
+		}
+	}
+
+	if len(changes) == 0 {
+		return nil
+	}
+
+	return tx.UpdateInstanceConfig(inst.ID(), changes)
 }

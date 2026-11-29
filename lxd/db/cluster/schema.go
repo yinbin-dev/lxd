@@ -542,6 +542,22 @@ CREATE TABLE "nodes_config" (
 	FOREIGN KEY (node_id) REFERENCES "nodes" (id) ON DELETE CASCADE,
 	UNIQUE (node_id, key)
 );
+CREATE TABLE nodes_cpus (
+	id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+	node_id INTEGER NOT NULL,
+	cpu INTEGER NOT NULL,
+	core INTEGER NOT NULL,
+	l2_domain INTEGER NOT NULL,
+	cache_domain INTEGER NOT NULL,
+	numa_node INTEGER NOT NULL,
+	resource_type_id INTEGER NOT NULL,
+	instance_id INTEGER,
+	FOREIGN KEY (node_id) REFERENCES nodes (id) ON DELETE CASCADE,
+	FOREIGN KEY (resource_type_id) REFERENCES resource_types (id),
+	FOREIGN KEY (instance_id) REFERENCES instances (id),
+	UNIQUE (node_id, cpu)
+);
+CREATE INDEX nodes_cpus_instance_id_idx ON nodes_cpus (instance_id);
 CREATE TABLE nodes_failure_domains (
     id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
     name TEXT NOT NULL,
@@ -914,5 +930,5 @@ CREATE TABLE "warnings" (
 );
 CREATE UNIQUE INDEX warnings_unique_node_id_project_id_entity_type_code_entity_id_type_code ON warnings(IFNULL(node_id, -1), IFNULL(project_id, -1), entity_type_code, entity_id, type_code);
 
-INSERT INTO schema (version, updated_at) VALUES (94, strftime("%s"))
+INSERT INTO schema (version, updated_at) VALUES (95, strftime("%s"))
 `

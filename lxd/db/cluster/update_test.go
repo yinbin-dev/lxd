@@ -1422,3 +1422,45 @@ INSERT INTO instances (id, node_id, name, architecture, type, project_id, descri
 	require.Equal(t, 0, count("instance_resource_usage"))
 	require.NoError(t, exec("DELETE FROM instances WHERE id = 1"))
 }
+
+func TestUpdateFromV94(t *testing.T) {
+	schema := Schema()
+	db, err := schema.ExerciseUpdate(95, func(db *sql.DB) {
+		_, err := db.Exec(`
+INSERT INTO nodes (id, name, description, address, schema, api_extensions, arch) VALUES (1, 'n1', '', '10.0.0.1', 1, 1, 2);
+INSERT INTO instances (id, node_id, name, architecture, type, project_id, description) VALUES (1, 1, 'c1', 2, 0, 1, '');
+`)
+		require.NoError(t, err)
+	})
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, err = db.ExecContext(t.Context(), "PRAGMA foreign_keys=ON")
+	require.NoError(t, err)
+
+	_, err = db.ExecContext(t.Context(), `INSERT INTO nodes_cpus (node_id, cpu, core, l2_domain, cache_domain, numa_node, resource_type_id, instance_id) VALUES (1, 0, 0, 0, 0, 0, 5, 1)`)
+	require.NoError(t, err)
+
+	// One row for each CPU of a member.
+	_, err = db.ExecContext(t.Context(), `INSERT INTO nodes_cpus (node_id, cpu, core, l2_domain, cache_domain, numa_node, resource_type_id) VALUES (1, 0, 0, 0, 0, 0, 6)`)
+	require.Error(t, err)
+
+	// An instance that holds a CPU cannot be deleted before the release.
+	_, err = db.ExecContext(t.Context(), `DELETE FROM instances WHERE id = 1`)
+	require.Error(t, err)
+
+	_, err = db.ExecContext(t.Context(), `UPDATE nodes_cpus SET instance_id = NULL`)
+	require.NoError(t, err)
+
+	_, err = db.ExecContext(t.Context(), `DELETE FROM instances WHERE id = 1`)
+	require.NoError(t, err)
+
+	// The rows of a member go with the member.
+	_, err = db.ExecContext(t.Context(), `DELETE FROM nodes WHERE id = 1`)
+	require.NoError(t, err)
+
+	var n int
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM nodes_cpus").Scan(&n))
+	assert.Equal(t, 0, n)
+}

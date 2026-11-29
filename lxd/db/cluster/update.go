@@ -139,6 +139,32 @@ var updates = map[int]schema.Update{
 	92: updateFromV91,
 	93: updateFromV92,
 	94: updateFromV93,
+	95: updateFromV94,
+}
+
+// updateFromV94 adds the nodes_cpus table, which records the topology, the pool, and the holder of each CPU of each
+// classified cluster member.
+func updateFromV94(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE nodes_cpus (
+	id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+	node_id INTEGER NOT NULL,
+	cpu INTEGER NOT NULL,
+	core INTEGER NOT NULL,
+	l2_domain INTEGER NOT NULL,
+	cache_domain INTEGER NOT NULL,
+	numa_node INTEGER NOT NULL,
+	resource_type_id INTEGER NOT NULL,
+	instance_id INTEGER,
+	FOREIGN KEY (node_id) REFERENCES nodes (id) ON DELETE CASCADE,
+	FOREIGN KEY (resource_type_id) REFERENCES resource_types (id),
+	FOREIGN KEY (instance_id) REFERENCES instances (id),
+	UNIQUE (node_id, cpu)
+);
+
+CREATE INDEX nodes_cpus_instance_id_idx ON nodes_cpus (instance_id);
+`)
+	return err
 }
 
 // updateFromV93 adds the tables that record the resource inventory of each cluster member, and the claims on it.

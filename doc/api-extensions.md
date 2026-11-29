@@ -3975,3 +3975,22 @@ Adds `GET /1.0/cluster/failure-domains`, returning the sorted list of failure do
 ## `network_ovn_bgp_uplink`
 
 Adds the `ovn-bgp` managed network type in the default project. It creates a provider fabric exit on each gateway candidate and a shared OVN transit router. The network state endpoint reports each member's local chassis, gateway eligibility, learn interface, routing tables and last reconciliation error.
+
+(extension-cluster-member-capabilities)=
+## `cluster_member_capabilities`
+
+Feature gate: `capability_placement` (see {ref}`howto-snap-configure-feature-previews`)
+
+Adds capability-based placement. Placement reads the capability that an instance needs from its devices and limits, and puts the instance only on a cluster member that can supply it:
+
+* GPU units: MIG devices (`gputype=mig`), whole GPUs (`gputype=physical`), and GPU virtual functions (`gputype=sriov`).
+* Accelerated NIC virtual functions (`nic` devices with `acceleration` set to `sriov` or `vdpa`).
+* Dedicated and shared CPUs, with a new `limits.cpu.pool` instance configuration key (`shared`, `dedicated`, or `prefer_dedicated`).
+
+Adds these configuration keys:
+
+* `resources.cpu.exclude`, `resources.cpu.dedicated`, `resources.cpu.shared`, `resources.cpu.dedicated.reserve`, and `resources.cpu.shared.overcommit` cluster member configuration keys.
+* `instances.placement.gpu.reserve` and `instances.placement.nic.acceleration.reserve` server configuration keys.
+* A `required` device configuration key on `gpu` devices and on `nic` devices with `acceleration`.
+
+Adds `GET /1.0/cluster/capabilities`, which returns the GPU, accelerated NIC, and shared CPU inventory of each cluster member with its use, and the CPUs of each member with their pool.

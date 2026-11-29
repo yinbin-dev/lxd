@@ -34,6 +34,7 @@ import (
 	"github.com/canonical/lxd/shared"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/entity"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/logger"
 	"github.com/canonical/lxd/shared/osarch"
 	"github.com/canonical/lxd/shared/revert"
@@ -714,6 +715,14 @@ func clusterPutJoin(d *Daemon, r *http.Request, req api.ClusterPut) response.Res
 		})
 		if err != nil {
 			return err
+		}
+
+		// Record the inventory and the CPU classification of the new member for capability placement.
+		if features.IsEnabled(features.CapabilityPlacement) {
+			err = discoverResourceInventory(ctx, s)
+			if err != nil {
+				logger.Warn("Failed discovering the resource inventory", logger.Ctx{"err": err})
+			}
 		}
 
 		var nodeConfig *node.Config

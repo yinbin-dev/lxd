@@ -1,4 +1,4 @@
-// Package inventory gives the inventory rows of the devices of a host for capability-based placement.
+// Package inventory gives the inventory rows of the CPUs and devices of a host for capability-based placement.
 package inventory
 
 import (

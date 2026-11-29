@@ -1,11 +1,16 @@
 package main
 
 import (
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
+	"github.com/canonical/lxd/lxd/placement/inventory"
 	"github.com/canonical/lxd/shared/api"
 )
 
@@ -36,4 +41,46 @@ func TestNumaNodeCount(t *testing.T) {
 
 	assert.Equal(t, 2, numaNodeCount(cpu))
 	assert.Equal(t, 0, numaNodeCount(&api.ResourcesCPU{}))
+}
+
+func TestSameCPUClassification(t *testing.T) {
+	classification := inventory.CPUClassification{
+		CPUs: []dbCluster.CPURow{
+			{CPU: 0, Core: 0, NUMANode: 0, Pool: dbCluster.ResourceTypeCPUDedicated},
+			{CPU: 1, Core: 0, NUMANode: 0, Pool: dbCluster.ResourceTypeCPUShared},
+		},
+		Shared: []dbCluster.InventoryRow{{GroupKey: "numa0", Capacity: 1, Overcommit: 100}},
+	}
+
+	cpus := append([]dbCluster.CPURow{}, classification.CPUs...)
+	shared := append([]dbCluster.InventoryRow{}, classification.Shared...)
+	assert.True(t, sameCPUClassification(cpus, shared, classification))
+
+	// A different pool, a different overcommit, and a different count each differ.
+	cpus[1].Pool = dbCluster.ResourceTypeCPUDedicated
+	assert.False(t, sameCPUClassification(cpus, shared, classification))
+
+	cpus[1].Pool = dbCluster.ResourceTypeCPUShared
+	shared[0].Overcommit = 200
+	assert.False(t, sameCPUClassification(cpus, shared, classification))
+
+	assert.False(t, sameCPUClassification(cpus[:1], classification.Shared, classification))
+
+	// The stored cpu_shared rows are in text order of their group key, and a member with 11 NUMA nodes still agrees.
+	classification.Shared = nil
+	for node := range int64(11) {
+		classification.Shared = append(classification.Shared, dbCluster.InventoryRow{
+			GroupKey:   fmt.Sprintf("numa%d", node),
+			NUMANode:   node,
+			Capacity:   1,
+			Overcommit: 100,
+		})
+	}
+
+	shared = slices.Clone(classification.Shared)
+	slices.SortFunc(shared, func(a dbCluster.InventoryRow, b dbCluster.InventoryRow) int {
+		return strings.Compare(a.GroupKey, b.GroupKey)
+	})
+	assert.Equal(t, "numa10", shared[2].GroupKey)
+	assert.True(t, sameCPUClassification(classification.CPUs, shared, classification))
 }

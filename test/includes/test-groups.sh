@@ -37,6 +37,7 @@ readonly test_group_cluster=(
     "clustering_move"
     "clustering_instance_create"
     "clustering_ovn_forward_nat"
+    "clustering_capabilities"
     "clustering_remove_members"
     "clustering_autotarget"
     "clustering_upgrade"

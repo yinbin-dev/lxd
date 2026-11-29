@@ -2,7 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"strconv"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/canonical/lxd/lxd/db"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
@@ -73,8 +78,26 @@ func numaNodeCount(cpu *api.ResourcesCPU) int {
 }
 
 // discoverResourceInventory writes the GPU and NIC inventory and the CPU classification of the local member to the
-// cluster database.
+// cluster database. A failure of one part does not stop the other parts.
 func discoverResourceInventory(ctx context.Context, s *state.State) error {
+	cpu, err := resources.GetCPU()
+	if err != nil {
+		return fmt.Errorf("Failed reading the CPUs: %w", err)
+	}
+
+	deviceErr := discoverDeviceInventory(ctx, s, numaNodeCount(cpu))
+
+	classification, err := classifyMemberCPUs(ctx, s, cpu)
+	if err != nil {
+		return errors.Join(deviceErr, fmt.Errorf("Failed classifying the CPUs: %w", err))
+	}
+
+	return errors.Join(deviceErr, recordCPUClassificationWarnings(ctx, s, classification))
+}
+
+// discoverDeviceInventory writes the GPU and NIC inventory of the local member, and sets lxd_devices_without_numa_node
+// for a member with numaNodes NUMA nodes. A failure of the gauge does not stop the write.
+func discoverDeviceInventory(ctx context.Context, s *state.State, numaNodes int) error {
 	gpus, err := resources.GetGPU()
 	if err != nil {
 		return fmt.Errorf("Failed reading the GPUs: %w", err)
@@ -85,43 +108,29 @@ func discoverResourceInventory(ctx context.Context, s *state.State) error {
 		return fmt.Errorf("Failed reading the network cards: %w", err)
 	}
 
+	counts, err := devicesWithoutNUMANode(gpus, network, numaNodes, resources.PCIDeviceHasNUMANode)
+	for deviceType, count := range counts {
+		metrics.SetCapabilityGauge(metrics.DevicesWithoutNUMANode, map[string]string{"device_type": deviceType}, float64(count))
+	}
+
 	host := inventory.Host{
 		GPU:     gpus,
 		Network: network,
 	}
 
+	return errors.Join(err, writeDeviceInventory(ctx, s, host))
+}
+
+// writeDeviceInventory writes the GPU and NIC inventory of host for the local member.
+func writeDeviceInventory(ctx context.Context, s *state.State, host inventory.Host) error {
 	rows, err := inventory.Rows(host, inventorySources)
 	if err != nil {
 		return err
 	}
 
-	cpu, err := resources.GetCPU()
-	if err != nil {
-		return fmt.Errorf("Failed reading the CPUs: %w", err)
-	}
-
-	counts, err := devicesWithoutNUMANode(gpus, network, numaNodeCount(cpu), resources.PCIDeviceHasNUMANode)
-	if err != nil {
-		return err
-	}
-
-	for deviceType, count := range counts {
-		metrics.SetCapabilityGauge(metrics.DevicesWithoutNUMANode, map[string]string{"device_type": deviceType}, float64(count))
-	}
-
-	err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+	return s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
 		return dbCluster.ReplaceNodeDeviceInventory(ctx, tx.Tx(), tx.GetNodeID(), rows)
 	})
-	if err != nil {
-		return err
-	}
-
-	classification, err := classifyMemberCPUs(ctx, s, cpu)
-	if err != nil {
-		return fmt.Errorf("Failed classifying the CPUs: %w", err)
-	}
-
-	return recordCPUClassificationWarnings(ctx, s, classification)
 }
 
 // recordCPUClassificationWarnings records the warnings of the CPU classification of the local member, and sets the
@@ -293,4 +302,68 @@ func classifyMemberCPUs(ctx context.Context, s *state.State, cpu *api.ResourcesC
 	}
 
 	return classification, nil
+}
+
+// localCPUPools returns the CPUs of each pool of the local member, from its nodes_cpus rows. A member without a
+// classification has no entries.
+func localCPUPools(ctx context.Context, s *state.State) (map[dbCluster.ResourceType][]int64, error) {
+	pools := map[dbCluster.ResourceType][]int64{}
+	err := s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+		cpus, err := dbCluster.GetNodeCPUs(ctx, tx.Tx(), tx.GetNodeID())
+		if err != nil {
+			return err
+		}
+
+		for _, cpu := range cpus {
+			pools[cpu.Pool] = append(pools[cpu.Pool], cpu.CPU)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return pools, nil
+}
+
+// pinDaemon sets the CPU affinity of each thread of the LXD daemon process to cpus. New threads and child processes
+// inherit the affinity of the thread that creates them. It fails when each pass over the threads finds a new thread.
+func pinDaemon(cpus []int64) error {
+	var set unix.CPUSet
+	for _, cpu := range cpus {
+		set.Set(int(cpu))
+	}
+
+	// A thread that an unpinned thread creates during a pass gets the full mask. Thus, read the threads again until a
+	// pass finds no new thread. A thread that a pinned thread creates gets the pinned mask.
+	pinned := map[int]bool{}
+	for range 10 {
+		tasks, err := os.ReadDir("/proc/self/task")
+		if err != nil {
+			return fmt.Errorf("Failed listing the threads of the daemon: %w", err)
+		}
+
+		found := false
+		for _, task := range tasks {
+			tid, err := strconv.Atoi(task.Name())
+			if err != nil || pinned[tid] {
+				continue
+			}
+
+			found = true
+			err = unix.SchedSetaffinity(tid, &set)
+			if err != nil && !errors.Is(err, unix.ESRCH) {
+				return fmt.Errorf("Failed setting the CPU affinity of thread %d: %w", tid, err)
+			}
+
+			pinned[tid] = true
+		}
+
+		if !found {
+			return nil
+		}
+	}
+
+	return errors.New("Failed pinning the threads of the daemon: each pass found a new thread")
 }

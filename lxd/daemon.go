@@ -2025,6 +2025,17 @@ func (d *Daemon) init() (err error) {
 		if err != nil {
 			logger.Warn("Failed discovering the resource inventory", logger.Ctx{"err": err})
 		}
+
+		// Pin the daemon to the reserved CPUs of this member. A member without reserved CPUs keeps no pin.
+		pools, err := localCPUPools(d.shutdownCtx, d.State())
+		if err != nil {
+			logger.Warn("Failed reading the CPU pools", logger.Ctx{"err": err})
+		} else if len(pools[dbCluster.ResourceTypeCPUReserved]) > 0 {
+			err = pinDaemon(pools[dbCluster.ResourceTypeCPUReserved])
+			if err != nil {
+				logger.Warn("Failed pinning the daemon to its reserved CPUs", logger.Ctx{"err": err})
+			}
+		}
 	}
 
 	// Start cluster tasks if needed.

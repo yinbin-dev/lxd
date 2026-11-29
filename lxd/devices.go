@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path"
@@ -14,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/canonical/lxd/lxd/cgroup"
+	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/lxd/device"
 	"github.com/canonical/lxd/lxd/instance"
 	"github.com/canonical/lxd/lxd/instance/instancetype"
@@ -21,6 +23,7 @@ import (
 	"github.com/canonical/lxd/lxd/resources"
 	"github.com/canonical/lxd/lxd/state"
 	"github.com/canonical/lxd/shared"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/logger"
 	"github.com/canonical/lxd/shared/validate"
 )
@@ -530,6 +533,20 @@ func deviceTaskBalance(s *state.State) {
 		return
 	}
 
+	// With capability placement, the balancer gives out only the CPUs of the shared pool of the member.
+	balanceCPUs := cpus
+	if features.IsEnabled(features.CapabilityPlacement) {
+		pools, err := localCPUPools(context.TODO(), s)
+		if err != nil {
+			logger.Error("Failed reading the CPU pools", logger.Ctx{"err": err})
+			return
+		}
+
+		if len(pools[dbCluster.ResourceTypeCPUShared]) > 0 {
+			balanceCPUs = intersectCPUs(cpus, pools[dbCluster.ResourceTypeCPUShared])
+		}
+	}
+
 	// Iterate through the instances
 	instances, err := instance.LoadNodeAll(s, instancetype.Any)
 	if err != nil {
@@ -560,7 +577,7 @@ func deviceTaskBalance(s *state.State) {
 			if c.Type() == instancetype.VM {
 				cpulimit = "1"
 			} else {
-				cpulimit = strconv.Itoa(len(cpus))
+				cpulimit = strconv.Itoa(len(balanceCPUs))
 			}
 		}
 
@@ -584,9 +601,9 @@ func deviceTaskBalance(s *state.State) {
 		count, err := strconv.Atoi(cpulimit)
 		if err == nil {
 			// Load-balance
-			count = min(count, len(cpus))
+			count = min(count, len(balanceCPUs))
 			if len(numaCpus) > 0 {
-				fillFixedInstances(fixedInstances, c, cpus, numaCpus, count, true)
+				fillFixedInstances(fixedInstances, c, balanceCPUs, intersectCPUs(numaCpus, balanceCPUs), count, true)
 			} else {
 				balancedInstances[c] = count
 			}
@@ -634,7 +651,7 @@ func deviceTaskBalance(s *state.State) {
 
 	sortedUsage := make(deviceTaskCPUs, 0)
 	for _, cpu := range usage {
-		if cpu.isolated {
+		if cpu.isolated || !slices.Contains(balanceCPUs, cpu.id) {
 			continue
 		}
 
@@ -661,6 +678,18 @@ func deviceTaskBalance(s *state.State) {
 			logger.Error("Error setting CPU affinity for the instance", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
 		}
 	}
+}
+
+// intersectCPUs returns the CPUs of cpus that are also in pool, in the order of cpus.
+func intersectCPUs(cpus []int64, pool []int64) []int64 {
+	out := make([]int64, 0, len(cpus))
+	for _, cpu := range cpus {
+		if slices.Contains(pool, cpu) {
+			out = append(out, cpu)
+		}
+	}
+
+	return out
 }
 
 // deviceEventListener starts the event listener for resource scheduling.

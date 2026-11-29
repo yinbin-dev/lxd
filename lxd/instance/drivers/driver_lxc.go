@@ -4334,7 +4334,8 @@ func (d *lxc) Update(ctx context.Context, args db.InstanceArgs, actionType insta
 						}
 					}
 				}
-			} else if key == "limits.cpu" || key == "limits.cpu.nodes" {
+			} else if key == "limits.cpu" || key == "limits.cpu.nodes" || key == "limits.cpu.pool" {
+				// A change of the CPU pool changes the CPUs of the claim.
 				cpuLimitWasChanged = true
 			} else if key == "limits.cpu.priority" || key == "limits.cpu.allowance" {
 				// Skip if no cpu CGroup
@@ -4448,6 +4449,15 @@ func (d *lxc) Update(ctx context.Context, args db.InstanceArgs, actionType insta
 		err = cluster.UpdateInstance(ctx, tx.Tx(), d.project.Name, d.name, *object)
 		if err != nil {
 			return err
+		}
+
+		// The capability claims of a running instance follow the new config, in the transaction that writes it.
+		// A stopped instance holds no claim.
+		if isRunning {
+			err = d.claims().reconcileRunning(ctx, tx)
+			if err != nil {
+				return err
+			}
 		}
 
 		err = cluster.UpdateInstanceConfig(ctx, tx.Tx(), int64(object.ID), d.localConfig)

@@ -6881,6 +6881,15 @@ func (d *qemu) Update(ctx context.Context, args db.InstanceArgs, actionType inst
 			return err
 		}
 
+		// The capability claims of a running instance follow the new config, in the transaction that writes it.
+		// A stopped instance holds no claim.
+		if isRunning {
+			err = d.claims().reconcileRunning(ctx, tx)
+			if err != nil {
+				return err
+			}
+		}
+
 		err = dbCluster.UpdateInstanceConfig(ctx, tx.Tx(), int64(object.ID), d.localConfig)
 		if err != nil {
 			return err

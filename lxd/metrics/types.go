@@ -171,6 +171,8 @@ const (
 	ReplicatorLastSuccessOldestSnapshotTimestamp
 	// UptimeSeconds represents the daemon uptime in seconds.
 	UptimeSeconds
+	// PlacementCapabilityFailuresTotal represents placements that failed because no member had the capacity for a capability requirement.
+	PlacementCapabilityFailuresTotal
 	// WarningsTotal represents the number of active warnings.
 	WarningsTotal
 )
@@ -252,9 +254,10 @@ var MetricNames = map[MetricType]string{
 	ReplicatorLastRunStatus:        "lxd_replicator_last_run_status",
 	ReplicatorLastSuccessTimestamp: "lxd_replicator_last_success_timestamp",
 	ReplicatorLastSuccessOldestSnapshotTimestamp: "lxd_replicator_last_success_oldest_snapshot_timestamp",
-	UptimeSeconds: "lxd_uptime_seconds",
-	WarningsTotal: "lxd_warnings_total",
-	Instances:     "lxd_instances",
+	UptimeSeconds:                    "lxd_uptime_seconds",
+	PlacementCapabilityFailuresTotal: "lxd_placement_capability_failures_total",
+	WarningsTotal:                    "lxd_warnings_total",
+	Instances:                        "lxd_instances",
 }
 
 // MetricHeaders represents the metric headers which contain help messages as specified by OpenMetrics.
@@ -334,7 +337,8 @@ var MetricHeaders = map[MetricType]string{
 	ReplicatorLastRunStatus:        "# HELP lxd_replicator_last_run_status Whether the last replicator run ended in the given status.",
 	ReplicatorLastSuccessTimestamp: "# HELP lxd_replicator_last_success_timestamp The time of the last successful replicator run in seconds since the epoch.",
 	ReplicatorLastSuccessOldestSnapshotTimestamp: "# HELP lxd_replicator_last_success_oldest_snapshot_timestamp The creation time of the oldest snapshot replicated by the last successful replicator run in seconds since the epoch.",
-	UptimeSeconds: "# HELP lxd_uptime_seconds The daemon uptime in seconds.",
-	WarningsTotal: "# HELP lxd_warnings_total The number of active warnings.",
-	Instances:     "# HELP lxd_instances The number of instances.",
+	UptimeSeconds:                    "# HELP lxd_uptime_seconds The daemon uptime in seconds.",
+	PlacementCapabilityFailuresTotal: "# HELP lxd_placement_capability_failures_total Placements that failed because no member had the capacity for a capability requirement.",
+	WarningsTotal:                    "# HELP lxd_warnings_total The number of active warnings.",
+	Instances:                        "# HELP lxd_instances The number of instances.",
 }

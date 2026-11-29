@@ -1,6 +1,7 @@
 package models
 
 import (
+	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/shared/api"
 )
 
@@ -30,4 +31,16 @@ type PlacementArgs struct {
 	// bound, 0 meaning unset.
 	ProjectName     string
 	ProjectMaxHosts int
+
+	// Capability is the capability requirement of the instance, or nil when capability placement does not apply.
+	Capability *CapabilityRequirement
+
+	// Reserves are the reserves of the device families for required devices, as whole percentages.
+	Reserves map[dbCluster.DeviceFamily]int64
+
+	// Capacity is the free capacity of the candidates, by member ID. The capability stages read it once, and share it.
+	Capacity map[int64]dbCluster.MemberCapacity
+
+	// ClaimPlan is set by ClaimCapability for the member that it selects.
+	ClaimPlan *ClaimPlan
 }

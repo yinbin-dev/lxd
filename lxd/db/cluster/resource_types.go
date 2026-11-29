@@ -49,6 +49,32 @@ var resourceTypeNames = map[ResourceType]string{
 	ResourceTypeCPUExcluded:  "cpu_excluded",
 }
 
+// DeviceFamily is a family of device resource types that share one placement policy. A family with a lower value
+// selects its units first, and gives the accelerator NUMA node of a claim first.
+type DeviceFamily int64
+
+const (
+	// DeviceFamilyGPU is the family of the GPU resource types.
+	DeviceFamilyGPU DeviceFamily = 1
+
+	// DeviceFamilyNIC is the family of the accelerated NIC resource type.
+	DeviceFamilyNIC DeviceFamily = 2
+)
+
+// deviceFamilies maps each device resource type to its family.
+var deviceFamilies = map[ResourceType]DeviceFamily{
+	ResourceTypeGPUMIG:      DeviceFamilyGPU,
+	ResourceTypeGPUPhysical: DeviceFamilyGPU,
+	ResourceTypeGPUSRIOV:    DeviceFamilyGPU,
+	ResourceTypeNICAccel:    DeviceFamilyNIC,
+}
+
+// FamilyOf returns the family of resourceType, and false when resourceType is not a device resource type.
+func FamilyOf(resourceType ResourceType) (DeviceFamily, bool) {
+	family, ok := deviceFamilies[resourceType]
+	return family, ok
+}
+
 // createResourceTypes inserts the fixed rows of the resource_types table.
 // This is used to initialize the LXD database.
 func createResourceTypes(ctx context.Context, tx *sql.Tx) error {

@@ -140,3 +140,13 @@ func TestHasProjectMemberLimit(t *testing.T) {
 		},
 	})
 }
+
+func TestHasCapabilityRequirement(t *testing.T) {
+	runConditionTests(t, filters.HasCapabilityRequirement, []conditionTest{
+		{name: "no capability requirement", args: models.PlacementArgs{}, want: false},
+		{name: "empty requirement", args: models.PlacementArgs{Capability: &models.CapabilityRequirement{}}, want: false},
+		{name: "a device", args: models.PlacementArgs{Capability: &models.CapabilityRequirement{Devices: []models.DeviceRequirement{{Device: "gpu0"}}}}, want: true},
+		{name: "a CPU count", args: models.PlacementArgs{Capability: &models.CapabilityRequirement{CPUPool: models.CPUPoolShared, CPUCount: 2}}, want: true},
+		{name: "a cpuset", args: models.PlacementArgs{Capability: &models.CapabilityRequirement{CPUSet: []int64{0}}}, want: true},
+	})
+}

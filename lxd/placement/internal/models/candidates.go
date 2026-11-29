@@ -124,6 +124,16 @@ func (c Candidates) All() []db.NodeInfo {
 	return slices.Concat(c.tiers...)
 }
 
+// Tiers returns the members of each tier, in order.
+func (c Candidates) Tiers() [][]db.NodeInfo {
+	tiers := make([][]db.NodeInfo, 0, len(c.tiers))
+	for _, tier := range c.tiers {
+		tiers = append(tiers, slices.Clone(tier))
+	}
+
+	return tiers
+}
+
 // Len returns the number of members across every tier.
 func (c Candidates) Len() int {
 	n := 0

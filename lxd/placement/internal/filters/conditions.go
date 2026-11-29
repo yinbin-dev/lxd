@@ -32,3 +32,13 @@ func HasFailureDomainScope(args *models.PlacementArgs) bool {
 func HasProjectMemberLimit(args *models.PlacementArgs) bool {
 	return args.ProjectMaxHosts != 0
 }
+
+// HasCapabilityRequirement reports whether the instance requests a device, a CPU count, or a cpuset that capability
+// placement tracks.
+func HasCapabilityRequirement(args *models.PlacementArgs) bool {
+	if args.Capability == nil {
+		return false
+	}
+
+	return len(args.Capability.Devices) > 0 || args.Capability.CPUPool != "" || len(args.Capability.CPUSet) > 0
+}

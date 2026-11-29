@@ -43,3 +43,42 @@ func TestInventoryRowLimit(t *testing.T) {
 	assert.Equal(t, int64(115), InventoryRow{Capacity: 100, Overcommit: 115}.Limit())
 	assert.Equal(t, int64(1), InventoryRow{Capacity: 1, Overcommit: 100}.Limit())
 }
+
+func TestClaimAndReleaseUnits(t *testing.T) {
+	db := newInventoryTestDB(t)
+	ctx := t.Context()
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	cpus := []CPURow{
+		{CPU: 0, Core: 0, NUMANode: 0, Pool: ResourceTypeCPUDedicated},
+		{CPU: 1, Core: 0, NUMANode: 0, Pool: ResourceTypeCPUDedicated},
+		{CPU: 2, Core: 2, NUMANode: 0, Pool: ResourceTypeCPUShared},
+	}
+
+	shared := []InventoryRow{{ResourceType: ResourceTypeCPUShared, GroupKey: "numa0", Capacity: 9, Overcommit: 150}}
+	require.NoError(t, ReplaceNodeCPUClassification(ctx, tx, 1, cpus, shared))
+
+	rows, err := GetNodeResourceInventory(ctx, tx, 1, ResourceTypeCPUShared)
+	require.NoError(t, err)
+	sharedID := rows[0].ID
+
+	require.Error(t, ClaimUnits(ctx, tx, sharedID, 0, 1, ""))
+	require.Error(t, ClaimUnits(ctx, tx, sharedID, -1, 1, ""))
+
+	// The limit of 9 CPUs at 150% is 13.
+	require.NoError(t, ClaimUnits(ctx, tx, sharedID, 13, 1, ""))
+	require.Error(t, ClaimUnits(ctx, tx, sharedID, 1, 1, ""))
+
+	require.NoError(t, ClaimDedicatedCPUs(ctx, tx, 1, 1, []int64{0, 1}))
+	require.Error(t, ClaimDedicatedCPUs(ctx, tx, 1, 1, []int64{0}))
+	require.Error(t, ClaimDedicatedCPUs(ctx, tx, 1, 1, []int64{2}))
+
+	require.NoError(t, ReleaseInstanceClaims(ctx, tx, 1))
+	hasClaims, err := NodeHasCPUClaims(ctx, tx, 1)
+	require.NoError(t, err)
+	assert.False(t, hasClaims)
+}

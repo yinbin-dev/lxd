@@ -13,31 +13,94 @@ import (
 // GetNodeResourceUsage returns, for each inventory row of member nodeID, the sum of the quantities of its usage rows.
 // A row without usage has no entry.
 func GetNodeResourceUsage(ctx context.Context, tx *sql.Tx, nodeID int64) (map[int64]int64, error) {
-	usage := map[int64]int64{}
-	err := query.Scan(ctx, tx, `
-SELECT u.node_resource_inventory_id, SUM(u.quantity)
-  FROM instance_resource_usage u
-  JOIN nodes_resource_inventory inv ON inv.id = u.node_resource_inventory_id
- WHERE inv.node_id = ?
- GROUP BY u.node_resource_inventory_id`, func(scan func(dest ...any) error) error {
-		var id, quantity int64
-		err := scan(&id, &quantity)
-		if err != nil {
-			return err
-		}
-
-		usage[id] = quantity
-		return nil
-	}, nodeID)
-	if err != nil {
-		return nil, fmt.Errorf("Failed reading the resource usage of member %d: %w", nodeID, err)
-	}
-
-	return usage, nil
+	return getResourceUsage(ctx, tx, idArgs([]int64{nodeID}))
 }
 
 // Limit returns the number of units that placement can give out from the row: capacity × overcommit / 100, rounded
 // down.
 func (r InventoryRow) Limit() int64 {
 	return r.Capacity * r.Overcommit / 100
+}
+
+// releaseClaims deletes the usage rows that match usageWhere, and clears the holder of the dedicated CPUs that match
+// cpuWhere. Each SQL condition takes its own arguments.
+func releaseClaims(ctx context.Context, tx *sql.Tx, usageWhere string, usageArgs []any, cpuWhere string, cpuArgs []any) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM instance_resource_usage WHERE `+usageWhere, usageArgs...)
+	if err != nil {
+		return fmt.Errorf("Failed releasing the units: %w", err)
+	}
+
+	_, err = tx.ExecContext(ctx, `UPDATE nodes_cpus SET instance_id = NULL WHERE `+cpuWhere, cpuArgs...)
+	if err != nil {
+		return fmt.Errorf("Failed releasing the dedicated CPUs: %w", err)
+	}
+
+	return nil
+}
+
+// ClaimDedicatedCPUs makes instanceID the holder of the free dedicated CPUs cpus of member nodeID. It fails when
+// one of the CPUs is not a free dedicated CPU.
+func ClaimDedicatedCPUs(ctx context.Context, tx *sql.Tx, nodeID int64, instanceID int64, cpus []int64) error {
+	if len(cpus) == 0 {
+		return nil
+	}
+
+	args := []any{instanceID, nodeID, ResourceTypeCPUDedicated}
+	for _, cpu := range cpus {
+		args = append(args, cpu)
+	}
+
+	result, err := tx.ExecContext(ctx, `
+UPDATE nodes_cpus SET instance_id = ?
+ WHERE node_id = ? AND resource_type_id = ? AND instance_id IS NULL AND cpu IN `+query.Params(len(cpus)), args...)
+	if err != nil {
+		return fmt.Errorf("Failed claiming dedicated CPUs: %w", err)
+	}
+
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+
+	if count != int64(len(cpus)) {
+		return fmt.Errorf("Failed claiming dedicated CPUs: %d of %d CPUs are free", count, len(cpus))
+	}
+
+	return nil
+}
+
+// ClaimUnits adds a usage row of quantity units of inventory row inventoryID for instanceID and device. The write is
+// guarded: it fails when quantity is less than 1, or when the row has no headroom for quantity after the current usage.
+func ClaimUnits(ctx context.Context, tx *sql.Tx, inventoryID int64, quantity int64, instanceID int64, device string) error {
+	if quantity < 1 {
+		return fmt.Errorf("Failed claiming inventory row %d: invalid quantity %d", inventoryID, quantity)
+	}
+
+	result, err := tx.ExecContext(ctx, `
+INSERT INTO instance_resource_usage (node_resource_inventory_id, quantity, instance_id, device)
+SELECT inv.id, ?, ?, ?
+  FROM nodes_resource_inventory inv
+ WHERE inv.id = ?
+   AND (SELECT COALESCE(SUM(u.quantity), 0)
+          FROM instance_resource_usage u WHERE u.node_resource_inventory_id = inv.id) + ?
+       <= inv.capacity * inv.overcommit / 100`, quantity, instanceID, device, inventoryID, quantity)
+	if err != nil {
+		return fmt.Errorf("Failed claiming inventory row %d: %w", inventoryID, err)
+	}
+
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+
+	if count != 1 {
+		return fmt.Errorf("Failed claiming inventory row %d: no headroom for %d units", inventoryID, quantity)
+	}
+
+	return nil
+}
+
+// ReleaseInstanceClaims deletes the usage rows of instanceID, and clears the holder of its dedicated CPUs.
+func ReleaseInstanceClaims(ctx context.Context, tx *sql.Tx, instanceID int64) error {
+	return releaseClaims(ctx, tx, `instance_id = ?`, []any{instanceID}, `instance_id = ?`, []any{instanceID})
 }

@@ -265,7 +265,7 @@ func (p planner) planOn(rung models.ClaimRung, node *int64) *models.ClaimPlan {
 	pool := models.PoolNamed(rung.Pool)
 	score := func(n int64) int64 { return p.cpuSupply(pool, n) }
 
-	plan := &models.ClaimPlan{Member: p.member, Rung: rung, Unmet: map[string]string{}}
+	plan := &models.ClaimPlan{Member: p.member, Rung: rung, Unmet: map[string]models.UnmetPreference{}}
 
 	// unitNodes are the NUMA nodes of the units of each family, in pick order.
 	unitNodes := map[dbCluster.DeviceFamily][]int64{}

@@ -352,9 +352,10 @@ func (c *Cluster) transaction(ctx context.Context, f func(context.Context, *Clus
 		nodeID: c.nodeID,
 	}
 
-	return query.Retry(ctx, func(ctx context.Context) error {
+	err := query.Retry(ctx, func(ctx context.Context) error {
 		txFunc := func(ctx context.Context, tx *sql.Tx) error {
 			clusterTx.tx = tx
+			clusterTx.onCommit = nil
 			return f(ctx, clusterTx)
 		}
 
@@ -369,6 +370,15 @@ func (c *Cluster) transaction(ctx context.Context, f func(context.Context, *Clus
 
 		return err
 	})
+	if err != nil {
+		return err
+	}
+
+	for _, onCommit := range clusterTx.onCommit {
+		onCommit()
+	}
+
+	return nil
 }
 
 // NodeID sets the node NodeID associated with this cluster instance. It's used for

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"strconv"
 
+	clusterConfig "github.com/canonical/lxd/lxd/cluster/config"
 	"github.com/canonical/lxd/lxd/db"
+	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/lxd/placement/internal/engine"
 	"github.com/canonical/lxd/lxd/placement/internal/filters"
 	"github.com/canonical/lxd/lxd/placement/internal/models"
@@ -39,6 +41,36 @@ type Request struct {
 	// Evacuation excludes the instances of the local member from the placement group accounting,
 	// because they are about to leave it.
 	Evacuation bool
+
+	// Capability is the capability requirement of the instance, or nil. It applies only while the
+	// capability_placement preview is on.
+	Capability *CapabilityRequirement
+}
+
+// CapabilityRequirement is the capability that the devices and limits of an instance make necessary.
+type CapabilityRequirement = models.CapabilityRequirement
+
+// ClaimPlan holds the units that placement selected on one member.
+type ClaimPlan = models.ClaimPlan
+
+// CPU pools that PoolOf returns.
+const (
+	CPUPoolShared    = models.CPUPoolShared
+	CPUPoolDedicated = models.CPUPoolDedicated
+)
+
+// capabilityStage removes the candidates that cannot supply the capability requirement.
+var capabilityStage = engine.Stage{
+	Label:     "capabilities",
+	Condition: filters.HasCapabilityRequirement,
+	Filter:    filters.FilterByCapabilities,
+}
+
+// claimStage selects the member and the units of the capability claim. It is the last stage.
+var claimStage = engine.Stage{
+	Label:     "capability claim",
+	Condition: filters.HasCapabilityRequirement,
+	Filter:    filters.ClaimCapability,
 }
 
 // projectMemberLimitStage applies limits.placement.hosts.max of the project.
@@ -49,7 +81,7 @@ var projectMemberLimitStage = engine.Stage{
 }
 
 // newPlacementArgs converts req into the arguments of the placement stages.
-func newPlacementArgs(req Request) (*models.PlacementArgs, error) {
+func newPlacementArgs(ctx context.Context, tx *db.ClusterTx, req Request) (*models.PlacementArgs, error) {
 	args := &models.PlacementArgs{
 		PlacementGroup:         req.PlacementGroup,
 		ClusterGroupName:       req.ClusterGroupName,
@@ -73,17 +105,31 @@ func newPlacementArgs(req Request) (*models.PlacementArgs, error) {
 		args.ProjectMaxHosts = maxHosts
 	}
 
+	if req.Capability != nil && features.IsEnabled(features.CapabilityPlacement) {
+		config, err := clusterConfig.Load(ctx, tx)
+		if err != nil {
+			return nil, fmt.Errorf("Failed loading the cluster configuration: %w", err)
+		}
+
+		args.Capability = req.Capability
+		args.Reserves = map[dbCluster.DeviceFamily]int64{}
+		for _, family := range models.UnitFamilies() {
+			args.Reserves[family.ID] = family.Reserve(config)
+		}
+	}
+
 	return args, nil
 }
 
 // PlaceInstance applies the placement stages to req.Candidates and returns the most preferred
-// cluster member that remains. When a stage excludes every candidate, the error wraps
+// cluster member that remains, with the claim plan on that member, or a nil plan when the request has
+// no capability requirement. When a stage excludes every candidate, the error wraps
 // ErrNoEligibleCandidate (check with errors.Is) and the reason. Any other failure is returned as-is,
 // including the NotFound error for an empty candidates list.
-func PlaceInstance(ctx context.Context, tx *db.ClusterTx, req Request) (*db.NodeInfo, error) {
-	args, err := newPlacementArgs(req)
+func PlaceInstance(ctx context.Context, tx *db.ClusterTx, req Request) (*db.NodeInfo, *ClaimPlan, error) {
+	args, err := newPlacementArgs(ctx, tx, req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	stages := []engine.Stage{
@@ -92,6 +138,7 @@ func PlaceInstance(ctx context.Context, tx *db.ClusterTx, req Request) (*db.Node
 			Condition: filters.HasClusterGroupWithoutPlacementGroup,
 			Filter:    filters.FilterByClusterGroup,
 		},
+		capabilityStage,
 		{
 			Label:     "placement group members",
 			Condition: filters.HasPlacementGroup,
@@ -117,17 +164,43 @@ func PlaceInstance(ctx context.Context, tx *db.ClusterTx, req Request) (*db.Node
 			Label:  "least loaded order",
 			Filter: filters.OrderByLeastLoaded,
 		},
+		claimStage,
 	}
 
 	placementEngine := engine.New(ctx, tx, args, req.Candidates)
 	for _, stage := range stages {
 		err := placementEngine.Apply(stage)
 		if err != nil {
+			return nil, nil, placementError(err)
+		}
+	}
+
+	member, err := placementEngine.Result()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return member, args.ClaimPlan, nil
+}
+
+// PlanClaim runs the capability stages on target alone, for an instance that a client placed on target. It returns
+// a nil plan when the request has no capability requirement. The error wraps ErrNoEligibleCandidate when target
+// cannot supply a required unit.
+func PlanClaim(ctx context.Context, tx *db.ClusterTx, target db.NodeInfo, req Request) (*ClaimPlan, error) {
+	args, err := newPlacementArgs(ctx, tx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	placementEngine := engine.New(ctx, tx, args, []db.NodeInfo{target})
+	for _, stage := range []engine.Stage{capabilityStage, claimStage} {
+		err := placementEngine.Apply(stage)
+		if err != nil {
 			return nil, placementError(err)
 		}
 	}
 
-	return placementEngine.Result()
+	return args.ClaimPlan, nil
 }
 
 // placementError wraps the error of a stage that legitimately left no candidate in
@@ -145,7 +218,7 @@ func placementError(err error) error {
 // placed on target. Only the project member limit stage runs. The error wraps ErrNoEligibleCandidate
 // when target would push the project over the limit.
 func CheckProjectMemberLimit(ctx context.Context, tx *db.ClusterTx, target db.NodeInfo, project api.Project) error {
-	args, err := newPlacementArgs(Request{Project: project})
+	args, err := newPlacementArgs(ctx, tx, Request{Project: project})
 	if err != nil {
 		return err
 	}

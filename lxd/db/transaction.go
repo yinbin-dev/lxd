@@ -19,8 +19,15 @@ type NodeTx struct {
 // It wraps low-level sql.Tx objects and offers a high-level API to fetch and
 // update data.
 type ClusterTx struct {
-	tx     *sql.Tx // Handle to a transaction in the cluster dqlite database.
-	nodeID int64   // Node ID of this LXD instance.
+	tx       *sql.Tx  // Handle to a transaction in the cluster dqlite database.
+	nodeID   int64    // Node ID of this LXD instance.
+	onCommit []func() // The functions that run after the transaction commits.
+}
+
+// OnCommit adds f to the functions that run after the transaction commits. A rollback or a retry of the
+// transaction drops them.
+func (c *ClusterTx) OnCommit(f func()) {
+	c.onCommit = append(c.onCommit, f)
 }
 
 // Tx retrieves the underlying transaction on the cluster database.

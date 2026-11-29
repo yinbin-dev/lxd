@@ -143,14 +143,20 @@ type PlannedUnit struct {
 	Device       string // "" for shared CPU capacity.
 }
 
+// UnmetPreference is a preference that the claim plan does not supply.
+type UnmetPreference struct {
+	ResourceType dbCluster.ResourceType // The unit that the instance did not get.
+	Reason       string                 // reserve, rank, or capacity.
+}
+
 // ClaimPlan holds the units that ClaimCapability selected on one member. WriteClaim writes it with the ID of the
 // instance, in the transaction that writes the instance row.
 type ClaimPlan struct {
 	Member        db.NodeInfo
 	Rung          ClaimRung
 	Units         []PlannedUnit
-	DedicatedCPUs []int64           // The CPUs for the guarded update of nodes_cpus.
-	Unmet         map[string]string // The preferred devices that get no unit, with the reason: reserve, rank, or capacity.
-	GPUNodeCPUs   int64             // The CPUs of the claim on N, when N is the node of a required gpu device.
-	N             *int64            // The NUMA node of the accelerator that comes first, or nil.
+	DedicatedCPUs []int64                    // The CPUs for the guarded update of nodes_cpus.
+	Unmet         map[string]UnmetPreference // The preferences that get no unit, by device name. "" is a prefer_dedicated pool.
+	GPUNodeCPUs   int64                      // The CPUs of the claim on N, when N is the node of a required gpu device.
+	N             *int64                     // The NUMA node of the accelerator that comes first, or nil.
 }

@@ -173,6 +173,8 @@ const (
 	UptimeSeconds
 	// PlacementCapabilityFailuresTotal represents placements that failed because no member had the capacity for a capability requirement.
 	PlacementCapabilityFailuresTotal
+	// PlacementPreferenceUnmetTotal represents placements that were successful without a unit that the instance only preferred.
+	PlacementPreferenceUnmetTotal
 	// WarningsTotal represents the number of active warnings.
 	WarningsTotal
 )
@@ -256,6 +258,7 @@ var MetricNames = map[MetricType]string{
 	ReplicatorLastSuccessOldestSnapshotTimestamp: "lxd_replicator_last_success_oldest_snapshot_timestamp",
 	UptimeSeconds:                    "lxd_uptime_seconds",
 	PlacementCapabilityFailuresTotal: "lxd_placement_capability_failures_total",
+	PlacementPreferenceUnmetTotal:    "lxd_placement_preference_unmet_total",
 	WarningsTotal:                    "lxd_warnings_total",
 	Instances:                        "lxd_instances",
 }
@@ -339,6 +342,7 @@ var MetricHeaders = map[MetricType]string{
 	ReplicatorLastSuccessOldestSnapshotTimestamp: "# HELP lxd_replicator_last_success_oldest_snapshot_timestamp The creation time of the oldest snapshot replicated by the last successful replicator run in seconds since the epoch.",
 	UptimeSeconds:                    "# HELP lxd_uptime_seconds The daemon uptime in seconds.",
 	PlacementCapabilityFailuresTotal: "# HELP lxd_placement_capability_failures_total Placements that failed because no member had the capacity for a capability requirement.",
+	PlacementPreferenceUnmetTotal:    "# HELP lxd_placement_preference_unmet_total Placements that were successful without a unit that the instance only preferred.",
 	WarningsTotal:                    "# HELP lxd_warnings_total The number of active warnings.",
 	Instances:                        "# HELP lxd_instances The number of instances.",
 }

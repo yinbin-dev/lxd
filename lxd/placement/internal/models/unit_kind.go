@@ -1,6 +1,7 @@
 package models
 
 import (
+	clusterConfig "github.com/canonical/lxd/lxd/cluster/config"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 )
 
@@ -41,6 +42,10 @@ type UnitFamily struct {
 	// prefer its node.
 	ID dbCluster.DeviceFamily
 
+	// Reserve returns the server config value of the reserve of the units of the family for required devices, as a
+	// whole percentage.
+	Reserve func(config *clusterConfig.Config) int64
+
 	// Ladder is how the rungs give up the preferred devices of the family.
 	Ladder LadderShape
 }
@@ -48,14 +53,16 @@ type UnitFamily struct {
 var (
 	// FamilyGPU is the family of the GPU kinds.
 	FamilyGPU = &UnitFamily{
-		ID:     dbCluster.DeviceFamilyGPU,
-		Ladder: LadderAllOrNone,
+		ID:      dbCluster.DeviceFamilyGPU,
+		Reserve: (*clusterConfig.Config).PlacementGPUReserve,
+		Ladder:  LadderAllOrNone,
 	}
 
 	// FamilyNIC is the family of the accelerated NIC kind.
 	FamilyNIC = &UnitFamily{
-		ID:     dbCluster.DeviceFamilyNIC,
-		Ladder: LadderCountDown,
+		ID:      dbCluster.DeviceFamilyNIC,
+		Reserve: (*clusterConfig.Config).PlacementNICReserve,
+		Ladder:  LadderCountDown,
 	}
 )
 

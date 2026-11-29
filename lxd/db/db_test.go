@@ -4,6 +4,7 @@ package db_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,4 +49,26 @@ func TestCluster_Setup(t *testing.T) {
 
 	assert.NoError(t, tx.Commit())
 	assert.NoError(t, db.Close())
+}
+
+// The functions that a transaction adds with OnCommit run once after the commit, and not after a rollback.
+func TestCluster_TransactionOnCommit(t *testing.T) {
+	cluster, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	runs := 0
+	err := cluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		tx.OnCommit(func() { runs++ })
+		assert.Equal(t, 0, runs)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, runs)
+
+	err = cluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		tx.OnCommit(func() { runs++ })
+		return errors.New("Rollback")
+	})
+	require.Error(t, err)
+	assert.Equal(t, 1, runs)
 }

@@ -281,16 +281,18 @@ func recordUnmet(requirement models.CapabilityRequirement, plan *models.ClaimPla
 			reason = "reserve"
 		}
 
-		plan.Unmet[device.Device] = reason
+		plan.Unmet[device.Device] = models.UnmetPreference{ResourceType: device.ResourceType, Reason: reason}
 	}
 
 	if requirement.CPUPool == models.CPUPoolPreferDedicated && plan.Rung.Pool == models.CPUPoolShared {
-		plan.Unmet[""] = "capacity"
+		reason := "capacity"
 		for _, p := range considered {
 			if freeDedicatedTotal(p.capacity) >= requirement.CPUCount {
-				plan.Unmet[""] = "reserve"
+				reason = "reserve"
 			}
 		}
+
+		plan.Unmet[""] = models.UnmetPreference{ResourceType: dbCluster.ResourceTypeCPUDedicated, Reason: reason}
 	}
 }
 

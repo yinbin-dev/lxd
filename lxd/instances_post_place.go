@@ -112,7 +112,7 @@ func instancesPostSelectClusterMember(ctx context.Context, tx *db.ClusterTx, pla
 
 	// Cluster-group filtering already happened upstream, via GetCandidateMembers's own
 	// targetClusterGroup parameter, so no cluster group is passed here.
-	selected, err := placement.PlaceInstance(ctx, tx, placement.Request{
+	selected, _, err := placement.PlaceInstance(ctx, tx, placement.Request{
 		Candidates:             candidateMembers,
 		PlacementGroup:         apiPlacementGroup,
 		ExcludedFailureDomains: excludedFailureDomains,

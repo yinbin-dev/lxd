@@ -35,6 +35,7 @@ func TestUnitFamilies(t *testing.T) {
 	families := UnitFamilies()
 	require.NotEmpty(t, families)
 	for i, family := range families {
+		require.NotNil(t, family.Reserve)
 		if i > 0 {
 			assert.Less(t, families[i-1].ID, family.ID)
 		}

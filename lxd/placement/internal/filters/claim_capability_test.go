@@ -60,7 +60,7 @@ func TestClaimCapabilityPoolRanksAbovePreferredGPU(t *testing.T) {
 
 	assert.Equal(t, "dedicated", plan.Member.Name)
 	assert.Equal(t, models.CPUPoolDedicated, plan.Rung.Pool)
-	assert.Equal(t, "rank", plan.Unmet["gpu0"])
+	assert.Equal(t, "rank", plan.Unmet["gpu0"].Reason)
 	assert.Len(t, plan.DedicatedCPUs, 4)
 }
 
@@ -178,7 +178,7 @@ func TestClaimCapabilityKeepsTiers(t *testing.T) {
 	})
 
 	assert.Equal(t, "preferred", plan.Member.Name)
-	assert.Equal(t, "rank", plan.Unmet["gpu0"])
+	assert.Equal(t, "rank", plan.Unmet["gpu0"].Reason)
 }
 
 func TestClaimCapabilityClusterReserve(t *testing.T) {
@@ -190,7 +190,7 @@ func TestClaimCapabilityClusterReserve(t *testing.T) {
 
 	requirement := models.CapabilityRequirement{CPUPool: models.CPUPoolShared, CPUCount: 2, Devices: []models.DeviceRequirement{preferredGPU("gpu0")}}
 	plan := claim(t, members, requirement, 100, nil)
-	assert.Equal(t, "reserve", plan.Unmet["gpu0"])
+	assert.Equal(t, "reserve", plan.Unmet["gpu0"].Reason)
 
 	// With 50%, the cluster keeps 1 of 2 free GPUs: the preferred GPU gets the other.
 	plan = claim(t, members, requirement, 50, nil)

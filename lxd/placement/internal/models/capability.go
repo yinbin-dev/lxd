@@ -160,4 +160,29 @@ type ClaimPlan struct {
 	Unmet         map[string]UnmetPreference // The preferences that get no unit, by device name. "" is a prefer_dedicated pool.
 	GPUNodeCPUs   int64                      // The CPUs of the claim on N, when N is the node of a required gpu device.
 	N             *int64                     // The NUMA node of the accelerator that comes first, or nil.
+
+	// CPUCount is the number of CPUs of the claim, and AllowedNodes the NUMA nodes that they can come from.
+	// CPUNode gives the NUMA node of each dedicated CPU of the plan.
+	CPUCount     int64
+	AllowedNodes []int64
+	CPUNode      map[int64]int64
+}
+
+// CPUsOn returns the CPUs of the plan on NUMA node: its dedicated CPUs there, and its shared capacity there.
+// cpuNode gives the NUMA node of each CPU.
+func (p *ClaimPlan) CPUsOn(node int64, cpuNode map[int64]int64) int64 {
+	var count int64
+	for _, cpu := range p.DedicatedCPUs {
+		if cpuNode[cpu] == node {
+			count++
+		}
+	}
+
+	for _, unit := range p.Units {
+		if unit.ResourceType == dbCluster.ResourceTypeCPUShared && unit.NUMANode == node {
+			count += unit.Quantity
+		}
+	}
+
+	return count
 }

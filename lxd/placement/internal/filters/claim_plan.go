@@ -351,10 +351,17 @@ func (p planner) planOn(rung models.ClaimRung, node *int64) *models.ClaimPlan {
 	}
 
 	if plan.N != nil && requiredGPUNodes[*plan.N] {
-		plan.GPUNodeCPUs = cpusOnNode(plan, p.capacity, *plan.N)
+		plan.GPUNodeCPUs = plan.CPUsOn(*plan.N, p.capacity.CPUNode)
 	}
 
 	plan.Units = append(selection.units, plan.Units...)
+	plan.CPUCount = p.requirement.CPUCount + int64(len(p.requirement.CPUSet))
+	plan.AllowedNodes = p.allowed
+	plan.CPUNode = map[int64]int64{}
+	for _, cpu := range plan.DedicatedCPUs {
+		plan.CPUNode[cpu] = p.capacity.CPUNode[cpu]
+	}
+
 	return plan
 }
 
@@ -384,24 +391,6 @@ func (p planner) preferNode(node *int64, score func(int64) int64) func(int64) in
 
 		return score(n)
 	}
-}
-
-// cpusOnNode returns the CPUs of the plan on node: its dedicated CPUs there, and its shared capacity there.
-func cpusOnNode(plan *models.ClaimPlan, capacity dbCluster.MemberCapacity, node int64) int64 {
-	var count int64
-	for _, cpu := range plan.DedicatedCPUs {
-		if capacity.CPUNode[cpu] == node {
-			count++
-		}
-	}
-
-	for _, unit := range plan.Units {
-		if unit.ResourceType == dbCluster.ResourceTypeCPUShared && unit.NUMANode == node {
-			count += unit.Quantity
-		}
-	}
-
-	return count
 }
 
 // planCPUs adds the CPUs of the rung to plan. A plan on one node takes all CPUs from node. A plan without a node

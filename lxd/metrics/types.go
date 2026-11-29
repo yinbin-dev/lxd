@@ -179,6 +179,10 @@ const (
 	PlacementCapabilityFailuresTotal
 	// PlacementPreferenceUnmetTotal represents placements that were successful without a unit that the instance only preferred.
 	PlacementPreferenceUnmetTotal
+	// PlacementCapabilityUnpinnedTotal represents claimed accelerators whose NUMA node does not hold all CPUs and the memory of the instance.
+	PlacementCapabilityUnpinnedTotal
+	// PlacementCPUSpannedNodesTotal represents cPU claims without an accelerator that use more than one NUMA node.
+	PlacementCPUSpannedNodesTotal
 	// WarningsTotal represents the number of active warnings.
 	WarningsTotal
 )
@@ -265,6 +269,8 @@ var MetricNames = map[MetricType]string{
 	UptimeSeconds:                    "lxd_uptime_seconds",
 	PlacementCapabilityFailuresTotal: "lxd_placement_capability_failures_total",
 	PlacementPreferenceUnmetTotal:    "lxd_placement_preference_unmet_total",
+	PlacementCapabilityUnpinnedTotal: "lxd_placement_capability_unpinned_total",
+	PlacementCPUSpannedNodesTotal:    "lxd_placement_cpu_spanned_nodes_total",
 	WarningsTotal:                    "lxd_warnings_total",
 	Instances:                        "lxd_instances",
 }
@@ -351,6 +357,8 @@ var MetricHeaders = map[MetricType]string{
 	UptimeSeconds:                    "# HELP lxd_uptime_seconds The daemon uptime in seconds.",
 	PlacementCapabilityFailuresTotal: "# HELP lxd_placement_capability_failures_total Placements that failed because no member had the capacity for a capability requirement.",
 	PlacementPreferenceUnmetTotal:    "# HELP lxd_placement_preference_unmet_total Placements that were successful without a unit that the instance only preferred.",
+	PlacementCapabilityUnpinnedTotal: "# HELP lxd_placement_capability_unpinned_total Claimed accelerators whose NUMA node does not hold all CPUs and the memory of the instance.",
+	PlacementCPUSpannedNodesTotal:    "# HELP lxd_placement_cpu_spanned_nodes_total CPU claims without an accelerator that use more than one NUMA node.",
 	WarningsTotal:                    "# HELP lxd_warnings_total The number of active warnings.",
 	Instances:                        "# HELP lxd_instances The number of instances.",
 }

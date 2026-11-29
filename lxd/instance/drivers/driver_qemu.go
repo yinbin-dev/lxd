@@ -8647,7 +8647,8 @@ func (d *qemu) CGroup() (*cgroup.CGroup, error) {
 	return nil, instance.ErrNotImplemented
 }
 
-// SetAffinity sets affinity for QEMU processes according with a set provided.
+// SetAffinity sets the affinity of each vCPU thread of QEMU to the CPU list at the same index in set, and of each other
+// thread of QEMU to all CPUs in set. A CPU list can name one CPU or more, for example "3" or "2-5,9".
 func (d *qemu) SetAffinity(set []string) error {
 	monitor, err := qmp.Connect(d.monitorPath(), qemuSerialChardevName, d.getMonitorEventHandler())
 	if err != nil {
@@ -8667,15 +8668,42 @@ func (d *qemu) SetAffinity(set []string) error {
 		return fmt.Errorf("QEMU has different count of vCPUs (%v) than configured (%v)", pids, set)
 	}
 
+	var instanceSet unix.CPUSet
 	for i, pid := range pids {
 		affinitySet := unix.CPUSet{}
-		cpuCoreIndex, _ := strconv.Atoi(set[i])
-		affinitySet.Set(cpuCoreIndex)
+		cpus, err := resources.ParseCpuset(set[i])
+		if err != nil {
+			return fmt.Errorf("Failed parsing the CPU list %q of vCPU %d: %w", set[i], i, err)
+		}
+
+		for _, cpu := range cpus {
+			affinitySet.Set(int(cpu))
+			instanceSet.Set(int(cpu))
+		}
 
 		// Apply the pin.
-		err := unix.SchedSetaffinity(pid, &affinitySet)
+		err = unix.SchedSetaffinity(pid, &affinitySet)
 		if err != nil {
 			return fmt.Errorf("Failed setting QEMU process affinity: %w", err)
+		}
+	}
+
+	// The main loop, the I/O threads, and the vhost workers of QEMU start with the affinity of the daemon, which can be
+	// its reserved CPUs. A thread that exits, or that does not permit a change of its affinity, keeps its affinity.
+	tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", d.InitPID()))
+	if err != nil {
+		return fmt.Errorf("Failed listing the threads of QEMU: %w", err)
+	}
+
+	for _, task := range tasks {
+		tid, err := strconv.Atoi(task.Name())
+		if err != nil || slices.Contains(pids, tid) {
+			continue
+		}
+
+		err = unix.SchedSetaffinity(tid, &instanceSet)
+		if err != nil && !errors.Is(err, unix.ESRCH) && !errors.Is(err, unix.EINVAL) {
+			return fmt.Errorf("Failed setting the affinity of QEMU thread %d: %w", tid, err)
 		}
 	}
 

@@ -84,3 +84,28 @@ func TestSameCPUClassification(t *testing.T) {
 	assert.Equal(t, "numa10", shared[2].GroupKey)
 	assert.True(t, sameCPUClassification(classification.CPUs, shared, classification))
 }
+
+func TestStoredCPUClassification(t *testing.T) {
+	// Core 0 has an excluded CPU, thus CPU 1 is an orphan in the shared pool. Core 2 is whole.
+	cpus := []dbCluster.CPURow{
+		{CPU: 0, Core: 0, Pool: dbCluster.ResourceTypeCPUExcluded},
+		{CPU: 1, Core: 0, Pool: dbCluster.ResourceTypeCPUShared},
+		{CPU: 2, Core: 2, Pool: dbCluster.ResourceTypeCPUShared},
+		{CPU: 3, Core: 2, Pool: dbCluster.ResourceTypeCPUShared},
+	}
+
+	stored := storedCPUClassification(cpus, nil, inventory.CPUClassification{TopologyUsable: false})
+	assert.Equal(t, 1, stored.Orphans)
+	assert.True(t, stored.TopologyUsable)
+	assert.Equal(t, cpus, stored.CPUs)
+
+	// Stored cores with one CPU each come from a host without usable core topology, or from a host without SMT.
+	single := []dbCluster.CPURow{
+		{CPU: 0, Core: 0, Pool: dbCluster.ResourceTypeCPUShared},
+		{CPU: 1, Core: 1, Pool: dbCluster.ResourceTypeCPUShared},
+	}
+
+	assert.False(t, storedCPUClassification(single, nil, inventory.CPUClassification{TopologyUsable: false}).TopologyUsable)
+	assert.True(t, storedCPUClassification(single, nil, inventory.CPUClassification{CPUs: single, TopologyUsable: true}).TopologyUsable)
+	assert.False(t, storedCPUClassification(single, nil, inventory.CPUClassification{CPUs: cpus, TopologyUsable: true}).TopologyUsable)
+}

@@ -20,6 +20,8 @@ const (
 	APICompletedRequests MetricType = iota
 	// APIOngoingRequests represents the number of requests currently being handled.
 	APIOngoingRequests
+	// CPUTopologyUnknown represents a member that reports no usable core topology.
+	CPUTopologyUnknown
 	// CPUs represents the total number of effective CPUs.
 	CPUs
 	// CPUSecondsTotal represents the total CPU seconds used.
@@ -171,6 +173,7 @@ var MetricNames = map[MetricType]string{
 	APIOngoingRequests:             "lxd_api_requests_ongoing",
 	CPUSecondsTotal:                "lxd_cpu_seconds_total",
 	CPUs:                           "lxd_cpu_effective_total",
+	CPUTopologyUnknown:             "lxd_cpu_topology_unknown",
 	DevicesWithoutNUMANode:         "lxd_devices_without_numa_node",
 	DiskReadBytesTotal:             "lxd_disk_read_bytes_total",
 	DiskReadsCompletedTotal:        "lxd_disk_reads_completed_total",
@@ -248,6 +251,7 @@ var MetricHeaders = map[MetricType]string{
 	APIOngoingRequests:             "# HELP lxd_api_requests_ongoing The number of API requests currently being handled.",
 	CPUSecondsTotal:                "# HELP lxd_cpu_seconds_total The total number of CPU time used in seconds.",
 	CPUs:                           "# HELP lxd_cpu_effective_total The total number of effective CPUs.",
+	CPUTopologyUnknown:             "# HELP lxd_cpu_topology_unknown 1 when this member reports no usable core topology, and LXD uses an SMT width of 1.",
 	DevicesWithoutNUMANode:         "# HELP lxd_devices_without_numa_node The GPUs and network cards without a NUMA node from the kernel, on a member with more than one NUMA node.",
 	DiskReadBytesTotal:             "# HELP lxd_disk_read_bytes_total The total number of bytes read.",
 	DiskReadsCompletedTotal:        "# HELP lxd_disk_reads_completed_total The total number of completed reads.",

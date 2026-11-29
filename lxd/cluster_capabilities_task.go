@@ -6,6 +6,7 @@ import (
 
 	"github.com/canonical/lxd/lxd/db"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
+	"github.com/canonical/lxd/lxd/db/warningtype"
 	"github.com/canonical/lxd/lxd/device/cdi"
 	"github.com/canonical/lxd/lxd/metrics"
 	"github.com/canonical/lxd/lxd/placement/inventory"
@@ -115,12 +116,43 @@ func discoverResourceInventory(ctx context.Context, s *state.State) error {
 		return err
 	}
 
-	_, err = classifyMemberCPUs(ctx, s)
+	classification, err := classifyMemberCPUs(ctx, s, cpu)
 	if err != nil {
 		return fmt.Errorf("Failed classifying the CPUs: %w", err)
 	}
 
-	return nil
+	return recordCPUClassificationWarnings(ctx, s, classification)
+}
+
+// recordCPUClassificationWarnings records the warnings of the CPU classification of the local member, and sets the
+// lxd_cpu_topology_unknown gauge.
+func recordCPUClassificationWarnings(ctx context.Context, s *state.State, classification inventory.CPUClassification) error {
+	topologyUnknown := 0.0
+	if !classification.TopologyUsable {
+		topologyUnknown = 1
+	}
+
+	metrics.SetCapabilityGauge(metrics.CPUTopologyUnknown, nil, topologyUnknown)
+
+	return s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+		if classification.Orphans > 0 {
+			message := fmt.Sprintf("%d CPUs could not join the dedicated pool because their physical core is only partly available; exclude whole sibling pairs to avoid this", classification.Orphans)
+			err := tx.UpsertWarningLocalNode(ctx, "", "", -1, warningtype.ResourcesCPUExcludeNotSiblingAligned, message)
+			if err != nil {
+				return err
+			}
+		}
+
+		if !classification.TopologyUsable {
+			message := "The host reports no usable core topology; dedicated CPUs of different instances can share a physical core"
+			err := tx.UpsertWarningLocalNode(ctx, "", "", -1, warningtype.ResourcesCPUTopologyUnknown, message)
+			if err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
 }
 
 // sameCPUClassification reports whether the CPU rows and the cpu_shared rows of a member agree with classification.
@@ -151,21 +183,65 @@ func sameCPUClassification(cpus []dbCluster.CPURow, shared []dbCluster.Inventory
 	return true
 }
 
-// classifyMemberCPUs writes the CPU classification of the local member. A member without a classification gets one.
-// A classified member gets a new classification only when it is evacuated and no instance holds a CPU claim on it.
-// Thus, the CPU split of a member does not change while instances run on it.
-func classifyMemberCPUs(ctx context.Context, s *state.State) (*inventory.CPUClassification, error) {
-	cpu, err := resources.GetCPU()
-	if err != nil {
-		return nil, fmt.Errorf("Failed reading the CPUs: %w", err)
+// recordCPUClassificationNotApplied records ResourcesCPUClassificationNotApplied on the local member in tx, with cause
+// as the reason why the member keeps its stored CPU classification.
+func recordCPUClassificationNotApplied(ctx context.Context, tx *db.ClusterTx, cause string) error {
+	message := "The member keeps a CPU classification that differs from its host and its config, because " + cause
+	return tx.UpsertWarningLocalNode(ctx, "", "", -1, warningtype.ResourcesCPUClassificationNotApplied, message)
+}
+
+// storedCPUClassification returns the classification that the stored rows cpus and shared of a member give. computed
+// is the classification of the host at this time. It gives the core topology of the host when each stored core has
+// one CPU.
+func storedCPUClassification(cpus []dbCluster.CPURow, shared []dbCluster.InventoryRow, computed inventory.CPUClassification) inventory.CPUClassification {
+	stored := inventory.CPUClassification{
+		CPUs:           cpus,
+		Shared:         shared,
+		TopologyUsable: hasMultiCPUCore(cpus) || (computed.TopologyUsable && !hasMultiCPUCore(computed.CPUs)),
 	}
 
+	// A core with an excluded CPU sends its other CPUs to the shared pool.
+	partial := map[int64]bool{}
+	for _, cpu := range cpus {
+		if cpu.Pool == dbCluster.ResourceTypeCPUExcluded {
+			partial[cpu.Core] = true
+		}
+	}
+
+	for _, cpu := range cpus {
+		if partial[cpu.Core] && cpu.Pool == dbCluster.ResourceTypeCPUShared {
+			stored.Orphans++
+		}
+	}
+
+	return stored
+}
+
+// hasMultiCPUCore reports whether a core of cpus has more than one CPU.
+func hasMultiCPUCore(cpus []dbCluster.CPURow) bool {
+	seen := map[int64]bool{}
+	for _, cpu := range cpus {
+		if seen[cpu.Core] {
+			return true
+		}
+
+		seen[cpu.Core] = true
+	}
+
+	return false
+}
+
+// classifyMemberCPUs writes the CPU classification of cpu and the member config for the local member, and returns the
+// classification in effect. A member without a classification gets one. A classified member gets a new classification
+// only when it is evacuated and no instance holds a CPU claim on it. Thus, the CPU split of a member does not change
+// while instances run on it. A member that keeps a different classification gets ResourcesCPUClassificationNotApplied.
+func classifyMemberCPUs(ctx context.Context, s *state.State, cpu *api.ResourcesCPU) (inventory.CPUClassification, error) {
 	cacheDomains, err := resources.GetCPUCacheDomains()
 	if err != nil {
-		return nil, fmt.Errorf("Failed reading the CPU caches: %w", err)
+		return inventory.CPUClassification{}, fmt.Errorf("Failed reading the CPU caches: %w", err)
 	}
 
-	var written *inventory.CPUClassification
+	var classification inventory.CPUClassification
 	err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
 		member, err := tx.GetNodeByID(ctx, tx.GetNodeID())
 		if err != nil {
@@ -177,7 +253,7 @@ func classifyMemberCPUs(ctx context.Context, s *state.State) (*inventory.CPUClas
 			return err
 		}
 
-		classification := inventory.ClassifyCPUs(cpu, cacheDomains, pools)
+		classification = inventory.ClassifyCPUs(cpu, cacheDomains, pools)
 
 		cpus, err := dbCluster.GetNodeCPUs(ctx, tx.Tx(), member.ID)
 		if err != nil {
@@ -185,8 +261,18 @@ func classifyMemberCPUs(ctx context.Context, s *state.State) (*inventory.CPUClas
 		}
 
 		if len(cpus) > 0 {
-			if member.State != db.ClusterMemberStateEvacuated {
+			shared, err := dbCluster.GetNodeResourceInventory(ctx, tx.Tx(), member.ID, dbCluster.ResourceTypeCPUShared)
+			if err != nil {
+				return err
+			}
+
+			if sameCPUClassification(cpus, shared, classification) {
 				return nil
+			}
+
+			if member.State != db.ClusterMemberStateEvacuated {
+				classification = storedCPUClassification(cpus, shared, classification)
+				return recordCPUClassificationNotApplied(ctx, tx, "the member is not evacuated")
 			}
 
 			hasClaims, err := dbCluster.NodeHasCPUClaims(ctx, tx.Tx(), member.ID)
@@ -194,27 +280,17 @@ func classifyMemberCPUs(ctx context.Context, s *state.State) (*inventory.CPUClas
 				return err
 			}
 
-			shared, err := dbCluster.GetNodeResourceInventory(ctx, tx.Tx(), member.ID, dbCluster.ResourceTypeCPUShared)
-			if err != nil {
-				return err
-			}
-
-			if hasClaims || sameCPUClassification(cpus, shared, classification) {
-				return nil
+			if hasClaims {
+				classification = storedCPUClassification(cpus, shared, classification)
+				return recordCPUClassificationNotApplied(ctx, tx, "instances hold CPU claims on the member")
 			}
 		}
 
-		err = dbCluster.ReplaceNodeCPUClassification(ctx, tx.Tx(), member.ID, classification.CPUs, classification.Shared)
-		if err != nil {
-			return err
-		}
-
-		written = &classification
-		return nil
+		return dbCluster.ReplaceNodeCPUClassification(ctx, tx.Tx(), member.ID, classification.CPUs, classification.Shared)
 	})
 	if err != nil {
-		return nil, err
+		return inventory.CPUClassification{}, err
 	}
 
-	return written, nil
+	return classification, nil
 }

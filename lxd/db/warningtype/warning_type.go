@@ -66,6 +66,15 @@ const (
 	// InstanceDiskOverlayNotCommitted represents a disk overlay of a virtual machine that could not be committed.
 	// This means the volume lacks the writes of the guest since the last snapshot with a bitmap was taken.
 	InstanceDiskOverlayNotCommitted
+	// ResourcesCPUClassificationNotApplied represents a member that keeps a stored CPU classification that differs
+	// from the classification of its host and its config.
+	ResourcesCPUClassificationNotApplied
+	// ResourcesCPUExcludeNotSiblingAligned represents CPUs that went to the shared pool because resources.cpu.exclude
+	// leaves their physical core only partly available.
+	ResourcesCPUExcludeNotSiblingAligned
+	// ResourcesCPUTopologyUnknown represents a member that reports no usable core topology. LXD then uses an SMT width
+	// of 1, and dedicated CPUs of different instances can share a physical core.
+	ResourcesCPUTopologyUnknown
 )
 
 // TypeNames associates a warning code to its name.
@@ -99,6 +108,9 @@ var TypeNames = map[Type]string{
 	OIDCAuthenticationUnavailable:          "Failed applying OIDC settings",
 	ReplicatorRunFailure:                   "Replicator run failed",
 	InstanceDiskOverlayNotCommitted:        "Disk overlay not committed",
+	ResourcesCPUClassificationNotApplied:   "The CPU classification of the host and the member config is not in effect",
+	ResourcesCPUExcludeNotSiblingAligned:   "CPUs could not join the dedicated pool because their physical core is only partly available",
+	ResourcesCPUTopologyUnknown:            "The host reports no usable core topology",
 }
 
 // Severity returns the severity of the warning type.
@@ -162,6 +174,12 @@ func (t Type) Severity() Severity {
 		return SeverityHigh
 	case InstanceDiskOverlayNotCommitted:
 		return SeverityHigh
+	case ResourcesCPUClassificationNotApplied:
+		return SeverityModerate
+	case ResourcesCPUExcludeNotSiblingAligned:
+		return SeverityLow
+	case ResourcesCPUTopologyUnknown:
+		return SeverityModerate
 	}
 
 	return SeverityLow

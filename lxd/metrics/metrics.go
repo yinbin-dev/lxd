@@ -99,6 +99,7 @@ func (m *MetricSet) String() string {
 		ReplicatorLastSuccessTimestamp,
 		ReplicatorLastSuccessOldestSnapshotTimestamp,
 		DevicesWithoutNUMANode,
+		CPUTopologyUnknown,
 	}
 
 	for _, metricType := range metricTypes {

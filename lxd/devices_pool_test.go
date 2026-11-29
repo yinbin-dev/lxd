@@ -37,6 +37,11 @@ type balanceInstance struct {
 	config       map[string]string
 }
 
+// ID returns the ID of the instance.
+func (i *balanceInstance) ID() int {
+	return 1
+}
+
 // Name returns the name of the instance.
 func (i *balanceInstance) Name() string {
 	return "c1"
@@ -145,6 +150,41 @@ func TestBalanceClaim(t *testing.T) {
 			set, ok := maskedInstances[inst]
 			assert.Equal(t, tt.wantSet != nil, ok)
 			assert.Equal(t, tt.wantSet, set)
+		})
+	}
+}
+
+func TestMemoryNodes(t *testing.T) {
+	cpuNode := map[int64]int64{0: 0, 1: 0, 4: 1, 5: 1}
+	claims := map[int64]dbCluster.InstanceClaim{1: {SharedCPUs: []dbCluster.NodeCount{{NUMANode: 1, Count: 2}}}}
+	set := []string{"5", "0,4"}
+
+	tests := []struct {
+		name         string
+		instanceType instancetype.Type
+		config       map[string]string
+		claims       map[int64]dbCluster.InstanceClaim
+		cpuNode      map[int64]int64
+		want         string
+	}{
+		{name: "Container with a CPU claim", instanceType: instancetype.Container, claims: claims, cpuNode: cpuNode, want: "0,1"},
+		{name: "Container with NUMA nodes", instanceType: instancetype.Container, config: map[string]string{"limits.cpu.nodes": "1"}, cpuNode: cpuNode, want: "0,1"},
+		{name: "Container with a cpuset", instanceType: instancetype.Container, config: map[string]string{"limits.cpu": "0,4"}, cpuNode: cpuNode, want: "0,1"},
+		{name: "Container with a CPU count", instanceType: instancetype.Container, config: map[string]string{"limits.cpu": "2"}, cpuNode: cpuNode, want: ""},
+		{name: "Container without capability placement", instanceType: instancetype.Container, claims: claims, want: ""},
+		{name: "VM with a CPU claim", instanceType: instancetype.VM, claims: claims, cpuNode: cpuNode, want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inst := &balanceInstance{
+				instanceType: tt.instanceType,
+				config:       tt.config,
+			}
+
+			nodes, err := memoryNodes(inst, set, tt.claims, tt.cpuNode)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want, nodes)
 		})
 	}
 }

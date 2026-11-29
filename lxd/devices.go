@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -593,6 +594,17 @@ func deviceTaskBalance(s *state.State) {
 		return
 	}
 
+	// With capability placement, the memory of a container follows its CPUs.
+	var cpuNode map[int64]int64
+	if features.IsEnabled(features.CapabilityPlacement) {
+		cpuNode = map[int64]int64{}
+		for node, ids := range numaNodeToCPU {
+			for _, id := range ids {
+				cpuNode[id] = node
+			}
+		}
+	}
+
 	// The load of each shared CPU, and the instances that the balancer counts in lxd_cpu_split_instances.
 	load := newSharedLoad(balanceCPUs, numaNodeToCPU, cpuRows)
 	splits := newCPUSplits(cpuRows)
@@ -777,7 +789,7 @@ func deviceTaskBalance(s *state.State) {
 
 	// Set the wide masks of the VMs without a pin, and the ordered pins of the VMs with a claim.
 	for inst, set := range maskedInstances {
-		err = inst.SetAffinity(set)
+		err = inst.SetAffinity(set, "")
 		if err != nil {
 			logger.Error("Error setting CPU affinity for the instance", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
 		}
@@ -790,7 +802,11 @@ func deviceTaskBalance(s *state.State) {
 			continue
 		}
 
-		err = inst.SetAffinity(set)
+		mems, err := memoryNodes(inst, set, claims, cpuNode)
+		if err == nil {
+			err = inst.SetAffinity(set, mems)
+		}
+
 		if err != nil {
 			logger.Error("Error setting CPU affinity for the instance", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
 		}
@@ -862,6 +878,42 @@ func balanceClaim(inst instance.Instance, claim dbCluster.InstanceClaim, cpus []
 // sharedMask reports whether inst is a VM without a pin, which gets a mask on the shared CPUs of each claimed node.
 func sharedMask(inst instance.Instance) bool {
 	return inst.Type() == instancetype.VM && inst.ExpandedConfig()["limits.cpu.pin_strategy"] != "auto"
+}
+
+// memoryNodes returns the comma-separated NUMA nodes of the CPUs in set, where each element is a CPU list. Only a
+// container whose CPUs come from a CPU claim, limits.cpu.nodes or a cpuset in limits.cpu gets its nodes. cpuNode gives
+// the NUMA node of each CPU, and is empty without capability placement.
+func memoryNodes(inst instance.Instance, set []string, claims map[int64]dbCluster.InstanceClaim, cpuNode map[int64]int64) (string, error) {
+	if len(cpuNode) == 0 || inst.Type() != instancetype.Container {
+		return "", nil
+	}
+
+	conf := inst.ExpandedConfig()
+	if placement.PoolOf(claims[int64(inst.ID())]) == nil && conf["limits.cpu.nodes"] == "" && validate.IsStaticCPUPinning(conf["limits.cpu"]) != nil {
+		return "", nil
+	}
+
+	nodes := map[int64]bool{}
+	for _, list := range set {
+		cpus, err := resources.ParseCpuset(list)
+		if err != nil {
+			return "", err
+		}
+
+		for _, id := range cpus {
+			node, ok := cpuNode[id]
+			if ok {
+				nodes[node] = true
+			}
+		}
+	}
+
+	ids := make([]string, 0, len(nodes))
+	for _, node := range slices.Sorted(maps.Keys(nodes)) {
+		ids = append(ids, strconv.FormatInt(node, 10))
+	}
+
+	return strings.Join(ids, ","), nil
 }
 
 // vcpuPins returns one CPU list for each vCPU thread: the CPU at the same index in cpus.

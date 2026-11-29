@@ -799,6 +799,19 @@ func (cg *CGroup) SetCpuset(limit string) error {
 	return ErrUnknownVersion
 }
 
+// SetCpusetMems sets the NUMA nodes that the tasks of the cgroup can take memory from.
+func (cg *CGroup) SetCpusetMems(nodes string) error {
+	version := cgControllers["cpuset"]
+	switch version {
+	case Unavailable:
+		return ErrControllerMissing
+	case V1, V2:
+		return cg.rw.Set(version, "cpuset", "cpuset.mems", nodes)
+	}
+
+	return ErrUnknownVersion
+}
+
 // GetMemoryStats returns memory stats.
 func (cg *CGroup) GetMemoryStats() (map[string]uint64, error) {
 	var (

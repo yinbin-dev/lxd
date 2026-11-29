@@ -7308,8 +7308,9 @@ func (d *lxc) CGroup() (*cgroup.CGroup, error) {
 	return d.cgroup(cc, true)
 }
 
-// SetAffinity sets affinity in the container according with a set provided.
-func (d *lxc) SetAffinity(set []string) error {
+// SetAffinity sets affinity in the container according with a set provided, and binds its memory to the NUMA nodes
+// mems when mems is not empty.
+func (d *lxc) SetAffinity(set []string, mems string) error {
 	// Confirm the container didn't just stop
 	if d.InitPID() <= 0 {
 		return nil
@@ -7326,6 +7327,13 @@ func (d *lxc) SetAffinity(set []string) error {
 	err = cg.SetCpuset(affinitySet)
 	if err != nil {
 		return fmt.Errorf("Cannot set cgroup cpuset to %q: %w", affinitySet, err)
+	}
+
+	if mems != "" {
+		err = cg.SetCpusetMems(mems)
+		if err != nil {
+			return fmt.Errorf("Cannot set cgroup cpuset.mems to %q: %w", mems, err)
+		}
 	}
 
 	return nil

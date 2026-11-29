@@ -78,11 +78,13 @@ import (
 	"github.com/canonical/lxd/shared"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/entity"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/ioprogress"
 	"github.com/canonical/lxd/shared/logger"
 	"github.com/canonical/lxd/shared/osarch"
 	"github.com/canonical/lxd/shared/revert"
 	"github.com/canonical/lxd/shared/units"
+	"github.com/canonical/lxd/shared/validate"
 	"github.com/canonical/lxd/shared/version"
 )
 
@@ -1705,8 +1707,26 @@ func (d *qemu) start(ctx context.Context, stateful bool, op *operationlock.Insta
 		}
 	}
 
-	// Get CPU information.
-	cpuInfo, err := d.cpuTopology(d.expandedConfig["limits.cpu"])
+	// Get CPU information. The capability claim comes before the keys of the user: dedicated CPUs are the pins of
+	// the vCPUs, and a shared claim gives the vCPU count of each NUMA node.
+	// A cpuset in limits.cpu names the CPUs of the VM, and its claim is only accounting.
+	cpuLimit := d.expandedConfig["limits.cpu"]
+	var sharedClaim []dbCluster.NodeCount
+	if validate.IsStaticCPUPinning(cpuLimit) != nil {
+		claim, hasClaim, err := d.capabilityClaim()
+		if err != nil {
+			op.Done(err)
+			return err
+		}
+
+		if hasClaim && len(claim.DedicatedCPUs) > 0 {
+			cpuLimit = cpusetOf(claim.DedicatedCPUs)
+		} else if hasClaim {
+			sharedClaim = claim.SharedCPUs
+		}
+	}
+
+	cpuInfo, err := d.cpuTopology(cpuLimit, sharedClaim)
 	if err != nil {
 		op.Done(err)
 		return err
@@ -8648,8 +8668,9 @@ func (d *qemu) CGroup() (*cgroup.CGroup, error) {
 }
 
 // SetAffinity sets the affinity of each vCPU thread of QEMU to the CPU list at the same index in set, and of each other
-// thread of QEMU to all CPUs in set. A CPU list can name one CPU or more, for example "3" or "2-5,9".
-func (d *qemu) SetAffinity(set []string) error {
+// thread of QEMU to all CPUs in set. A CPU list can name one CPU or more, for example "3" or "2-5,9". The memory of a VM
+// follows its guest NUMA nodes, so it ignores mems.
+func (d *qemu) SetAffinity(set []string, mems string) error {
 	monitor, err := qmp.Connect(d.monitorPath(), qemuSerialChardevName, d.getMonitorEventHandler())
 	if err != nil {
 		// this is not an error path, really. Instance can be stopped, for example.
@@ -9594,8 +9615,23 @@ func (d *qemu) maxCPUs(cpuInfo *cpuTopology) (int, error) {
 	return maxCPUs, nil
 }
 
+// cpusetOf returns cpus as a comma-separated CPU list.
+func cpusetOf(cpus []int64) string {
+	// A single CPU uses the range form, so that the value never reads as a vCPU count.
+	if len(cpus) == 1 {
+		return fmt.Sprintf("%d-%d", cpus[0], cpus[0])
+	}
+
+	ids := make([]string, 0, len(cpus))
+	for _, cpu := range cpus {
+		ids = append(ids, strconv.FormatInt(cpu, 10))
+	}
+
+	return strings.Join(ids, ",")
+}
+
 // cpuTopology takes the CPU limit and computes the QEMU CPU topology.
-func (d *qemu) cpuTopology(limit string) (*cpuTopology, error) {
+func (d *qemu) cpuTopology(limit string, sharedClaim []dbCluster.NodeCount) (*cpuTopology, error) {
 	topology := &cpuTopology{}
 
 	// Set default to 1 vCPU.
@@ -9610,6 +9646,27 @@ func (d *qemu) cpuTopology(limit string) (*cpuTopology, error) {
 		topology.sockets = 1
 		topology.cores = nrLimit
 		topology.threads = 1
+
+		// A shared claim gives the number of vCPUs on each host NUMA node.
+		if len(sharedClaim) > 0 {
+			topology.vcpus = map[uint64]uint64{}
+			topology.nodes = map[uint64][]uint64{}
+			vcpu := uint64(0)
+			for _, part := range sharedClaim {
+				node := uint64(part.NUMANode)
+				for range part.Count {
+					if vcpu >= uint64(nrLimit) {
+						break
+					}
+
+					topology.vcpus[vcpu] = vcpu
+					topology.nodes[node] = append(topology.nodes[node], vcpu)
+					vcpu++
+				}
+			}
+
+			return topology, nil
+		}
 
 		// Check for NUMA node assignment without pinning
 		if d.expandedConfig["limits.cpu.nodes"] != "" {
@@ -9629,6 +9686,13 @@ func (d *qemu) cpuTopology(limit string) (*cpuTopology, error) {
 				for i := uint64(0); i < uint64(nrLimit); i++ {
 					topology.vcpus[i] = i
 					topology.nodes[uint64(node)] = append(topology.nodes[uint64(node)], i)
+				}
+			} else if features.IsEnabled(features.CapabilityPlacement) {
+				// With capability placement, the vCPUs go to the specified nodes in turn.
+				for i := uint64(0); i < uint64(nrLimit); i++ {
+					node := uint64(numaNodeIDs[i%uint64(len(numaNodeIDs))])
+					topology.vcpus[i] = i
+					topology.nodes[node] = append(topology.nodes[node], i)
 				}
 			} else {
 				// If multiple NUMA nodes are given, distribute vCPUs evenly across specified nodes.

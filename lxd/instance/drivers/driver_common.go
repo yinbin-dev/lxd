@@ -43,6 +43,7 @@ import (
 	"github.com/canonical/lxd/shared"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/entity"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/ioprogress"
 	"github.com/canonical/lxd/shared/logger"
 	"github.com/canonical/lxd/shared/revert"
@@ -2996,4 +2997,24 @@ func (d *common) migrateSendCustomVolumes(conn io.ReadWriteCloser, indexHeaderVe
 	}
 
 	return nil
+}
+
+// capabilityClaim returns the capability claim of the instance on its member, and false when capability placement
+// is off or the instance holds no claim. It returns an error when it cannot read the claim.
+func (d *common) capabilityClaim() (dbCluster.InstanceClaim, bool, error) {
+	if !features.IsEnabled(features.CapabilityPlacement) {
+		return dbCluster.InstanceClaim{}, false, nil
+	}
+
+	var claim dbCluster.InstanceClaim
+	err := d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+		var err error
+		claim, err = dbCluster.GetInstanceClaim(ctx, tx.Tx(), tx.GetNodeID(), int64(d.id))
+		return err
+	})
+	if err != nil {
+		return dbCluster.InstanceClaim{}, false, fmt.Errorf("Failed reading the capability claim: %w", err)
+	}
+
+	return claim, !claim.IsEmpty(), nil
 }

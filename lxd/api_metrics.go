@@ -27,6 +27,7 @@ import (
 	"github.com/canonical/lxd/lxd/state"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/entity"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/logger"
 )
 
@@ -553,6 +554,13 @@ func internalMetrics(ctx context.Context, s *state.State, tx *db.ClusterTx, proj
 					Value:  float64(metrics.GetCompletedRequests(entityType, result)),
 				},
 			)
+		}
+	}
+
+	// Capability placement metrics that LXD keeps in process memory.
+	if features.IsEnabled(features.CapabilityPlacement) {
+		for metricType, samples := range metrics.CapabilitySamples() {
+			out.AddSamples(metricType, samples...)
 		}
 	}
 

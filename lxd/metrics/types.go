@@ -24,6 +24,8 @@ const (
 	CPUs
 	// CPUSecondsTotal represents the total CPU seconds used.
 	CPUSecondsTotal
+	// DevicesWithoutNUMANode represents the GPUs and network cards for which the kernel reports no NUMA node.
+	DevicesWithoutNUMANode
 	// DiskReadBytesTotal represents the read bytes for a disk.
 	DiskReadBytesTotal
 	// DiskReadsCompletedTotal represents the completed for a disk.
@@ -169,6 +171,7 @@ var MetricNames = map[MetricType]string{
 	APIOngoingRequests:             "lxd_api_requests_ongoing",
 	CPUSecondsTotal:                "lxd_cpu_seconds_total",
 	CPUs:                           "lxd_cpu_effective_total",
+	DevicesWithoutNUMANode:         "lxd_devices_without_numa_node",
 	DiskReadBytesTotal:             "lxd_disk_read_bytes_total",
 	DiskReadsCompletedTotal:        "lxd_disk_reads_completed_total",
 	DiskWrittenBytesTotal:          "lxd_disk_written_bytes_total",
@@ -245,6 +248,7 @@ var MetricHeaders = map[MetricType]string{
 	APIOngoingRequests:             "# HELP lxd_api_requests_ongoing The number of API requests currently being handled.",
 	CPUSecondsTotal:                "# HELP lxd_cpu_seconds_total The total number of CPU time used in seconds.",
 	CPUs:                           "# HELP lxd_cpu_effective_total The total number of effective CPUs.",
+	DevicesWithoutNUMANode:         "# HELP lxd_devices_without_numa_node The GPUs and network cards without a NUMA node from the kernel, on a member with more than one NUMA node.",
 	DiskReadBytesTotal:             "# HELP lxd_disk_read_bytes_total The total number of bytes read.",
 	DiskReadsCompletedTotal:        "# HELP lxd_disk_reads_completed_total The total number of completed reads.",
 	DiskWrittenBytesTotal:          "# HELP lxd_disk_written_bytes_total The total number of bytes written.",

@@ -145,6 +145,23 @@ func (r *ProtocolLXD) GetClusterFailureDomains() ([]string, error) {
 	return names, nil
 }
 
+// GetClusterCapabilities returns the capability inventory of each cluster member.
+func (r *ProtocolLXD) GetClusterCapabilities() ([]api.ClusterMemberCapabilities, error) {
+	err := r.CheckExtension("cluster_member_capabilities")
+	if err != nil {
+		return nil, err
+	}
+
+	var capabilities []api.ClusterMemberCapabilities
+	u := api.NewURL().Path("cluster", "capabilities")
+	_, err = r.queryStruct(http.MethodGet, u.String(), nil, "", &capabilities)
+	if err != nil {
+		return nil, err
+	}
+
+	return capabilities, nil
+}
+
 // GetClusterMember returns information about the given member.
 func (r *ProtocolLXD) GetClusterMember(name string) (*api.ClusterMember, string, error) {
 	err := r.CheckExtension("clustering")

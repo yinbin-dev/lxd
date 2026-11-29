@@ -17,6 +17,7 @@ import (
 	"github.com/canonical/lxd/shared"
 	"github.com/canonical/lxd/shared/api"
 	cli "github.com/canonical/lxd/shared/cmd"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/termios"
 )
 
@@ -103,6 +104,12 @@ func (c *cmdCluster) command() *cobra.Command {
 	// Failure domain management
 	clusterFailureDomainCmd := cmdClusterFailureDomain{global: c.global, cluster: c}
 	cmd.AddCommand(clusterFailureDomainCmd.command())
+
+	// Capability inventory, gated behind the capability_placement feature preview
+	if features.IsEnabled(features.CapabilityPlacement) {
+		clusterCapabilityCmd := cmdClusterCapability{global: c.global, cluster: c}
+		cmd.AddCommand(clusterCapabilityCmd.command())
+	}
 
 	// Link
 	clusterLinkCmd := cmdClusterLink{global: c.global, cluster: c}

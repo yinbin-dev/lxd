@@ -393,6 +393,7 @@ type InstanceServer interface {
 	GetClusterMembers() (members []api.ClusterMember, err error)
 	GetClusterMembersFull() (members []api.ClusterMemberFull, err error)
 	GetClusterFailureDomains() (names []string, err error)
+	GetClusterCapabilities() (capabilities []api.ClusterMemberCapabilities, err error)
 	GetClusterMember(name string) (member *api.ClusterMember, ETag string, err error)
 	UpdateClusterMember(name string, member api.ClusterMemberPut, ETag string) (err error)
 	RenameClusterMember(name string, member api.ClusterMemberPost) (err error)

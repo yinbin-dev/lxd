@@ -241,6 +241,11 @@ func (d *gpuMIG) CanHotPlug() bool {
 
 // Start is run when the device is added to the container.
 func (d *gpuMIG) Start() (*deviceConfig.RunConfig, error) {
+	// Placement gave no unit to this preferred device. The instance runs without it.
+	if d.placementUnmet() {
+		return &deviceConfig.RunConfig{}, nil
+	}
+
 	// Check the basic config.
 	err := d.validateEnvironment()
 	if err != nil {
@@ -264,6 +269,11 @@ func (d *gpuMIG) Start() (*deviceConfig.RunConfig, error) {
 
 // Stop is run when the device is removed from the container.
 func (d *gpuMIG) Stop() (*deviceConfig.RunConfig, error) {
+	// Placement gave no unit to this preferred device. The instance runs without it.
+	if d.placementUnmet() {
+		return &deviceConfig.RunConfig{}, nil
+	}
+
 	runConf := deviceConfig.RunConfig{
 		PostHooks: []func() error{d.postStop},
 	}

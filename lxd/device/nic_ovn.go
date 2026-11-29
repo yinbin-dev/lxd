@@ -110,6 +110,11 @@ func (d *nicOVN) validateConfig(instConf instance.ConfigReader) error {
 
 	if features.IsEnabled(features.CapabilityPlacement) {
 		optionalFields = append(optionalFields, "required")
+
+		// Placement gave no VF to this preferred device. It connects through the software datapath.
+		if d.placementUnmet() && (d.config["acceleration"] == "sriov" || d.config["acceleration"] == "vdpa") {
+			d.config["acceleration"] = "none"
+		}
 	}
 
 	// The NIC's network may be a non-default project, so lookup project and get network's project name.

@@ -1402,6 +1402,16 @@ func ConfigKeyChecker(key string, instanceType Type) (func(value string) error, 
 			return validate.IsAny, nil
 		}
 
+		// lxdmeta:generate(entities=instance; group=volatile; key=volatile.<name>.unmet)
+		// Set to `true` when placement found no unit for a preferred `gpu` device or accelerated `nic` device.
+		// The instance then runs without the device or without its acceleration.
+		// ---
+		//  type: bool
+		//  shortdesc: Whether a preferred device got no unit
+		if strings.HasSuffix(key, ".unmet") {
+			return validate.Optional(validate.IsBool), nil
+		}
+
 		if strings.HasSuffix(key, ".last_state.vf.parent") {
 			return validate.IsAny, nil
 		}

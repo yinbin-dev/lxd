@@ -109,6 +109,11 @@ func (d *gpuPhysical) validateEnvironment() error {
 
 // Start is run when the device is added to the container.
 func (d *gpuPhysical) Start() (*deviceConfig.RunConfig, error) {
+	// Placement gave no unit to this preferred device. The instance runs without it.
+	if d.placementUnmet() {
+		return &deviceConfig.RunConfig{}, nil
+	}
+
 	err := d.validateEnvironment()
 	if err != nil {
 		return nil, err
@@ -398,6 +403,11 @@ func (d *gpuPhysical) CanHotPlug() bool {
 
 // Stop is run when the device is removed from the instance.
 func (d *gpuPhysical) Stop() (*deviceConfig.RunConfig, error) {
+	// Placement gave no unit to this preferred device. The instance runs without it.
+	if d.placementUnmet() {
+		return &deviceConfig.RunConfig{}, nil
+	}
+
 	runConf := deviceConfig.RunConfig{
 		PostHooks: []func() error{d.postStop},
 	}

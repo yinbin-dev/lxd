@@ -79,6 +79,11 @@ func (d *gpuSRIOV) validateEnvironment() error {
 
 // Start is run when the device is added to the instance.
 func (d *gpuSRIOV) Start() (*deviceConfig.RunConfig, error) {
+	// Placement gave no unit to this preferred device. The instance runs without it.
+	if d.placementUnmet() {
+		return &deviceConfig.RunConfig{}, nil
+	}
+
 	err := d.validateEnvironment()
 	if err != nil {
 		return nil, err
@@ -261,6 +266,11 @@ func (d *gpuSRIOV) findFreeVirtualFunction(parentDev pcidev.Device) (int, error)
 
 // Stop is run when the device is removed from the instance.
 func (d *gpuSRIOV) Stop() (*deviceConfig.RunConfig, error) {
+	// Placement gave no unit to this preferred device. The instance runs without it.
+	if d.placementUnmet() {
+		return &deviceConfig.RunConfig{}, nil
+	}
+
 	runConf := deviceConfig.RunConfig{
 		PostHooks: []func() error{d.postStop},
 	}

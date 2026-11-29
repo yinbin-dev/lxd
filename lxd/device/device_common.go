@@ -9,6 +9,8 @@ import (
 	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/network"
 	"github.com/canonical/lxd/lxd/state"
+	"github.com/canonical/lxd/shared"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/logger"
 )
 
@@ -125,4 +127,14 @@ func (d *deviceCommon) generateHostName(prefix string, hwaddr string) (string, e
 
 	// Handle instances.nic.host_name random mode or where no MAC address supplied.
 	return network.RandomDevName(prefix), nil
+}
+
+// placementUnmet reports whether placement gave no unit to this preferred device (volatile.<name>.unmet). Without
+// capability placement, a key that an earlier run left has no effect.
+func (d *deviceCommon) placementUnmet() bool {
+	if !features.IsEnabled(features.CapabilityPlacement) || d.volatileGet == nil {
+		return false
+	}
+
+	return shared.IsTrue(d.volatileGet()["unmet"])
 }

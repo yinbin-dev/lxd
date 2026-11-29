@@ -119,3 +119,25 @@ func ReleaseInstanceClaimsOffNode(ctx context.Context, tx *sql.Tx, instanceID in
 		`instance_id = ? AND node_resource_inventory_id IN (SELECT id FROM nodes_resource_inventory WHERE node_id != ?)`, []any{instanceID, nodeID},
 		`instance_id = ? AND node_id != ?`, []any{instanceID, nodeID})
 }
+
+// ReleaseInstanceDeviceClaim deletes the usage rows of instanceID for device on member nodeID. A move can hold rows of
+// the instance on a different member at the same time.
+func ReleaseInstanceDeviceClaim(ctx context.Context, tx *sql.Tx, instanceID int64, nodeID int64, device string) error {
+	_, err := tx.ExecContext(ctx, `
+DELETE FROM instance_resource_usage
+ WHERE instance_id = ? AND device = ?
+   AND node_resource_inventory_id IN (SELECT id FROM nodes_resource_inventory WHERE node_id = ?)`, instanceID, device, nodeID)
+	if err != nil {
+		return fmt.Errorf("Failed releasing the unit of device %q of instance %d: %w", device, instanceID, err)
+	}
+
+	return nil
+}
+
+// ReleaseInstanceCPUClaim releases the CPU claim of instanceID on member nodeID: its shared CPU capacity and its
+// dedicated CPUs there.
+func ReleaseInstanceCPUClaim(ctx context.Context, tx *sql.Tx, instanceID int64, nodeID int64) error {
+	return releaseClaims(ctx, tx,
+		`instance_id = ? AND device = '' AND node_resource_inventory_id IN (SELECT id FROM nodes_resource_inventory WHERE resource_type_id = ? AND node_id = ?)`, []any{instanceID, ResourceTypeCPUShared, nodeID},
+		`instance_id = ? AND node_id = ?`, []any{instanceID, nodeID})
+}

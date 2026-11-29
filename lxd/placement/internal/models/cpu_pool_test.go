@@ -100,3 +100,59 @@ func TestPoolOf(t *testing.T) {
 	assert.Equal(t, CPUPoolDedicated, PoolOf(both).Name())
 	assert.Nil(t, PoolOf(dbCluster.InstanceClaim{}))
 }
+
+func TestPoolFor(t *testing.T) {
+	dedicated := dbCluster.InstanceClaim{DedicatedCPUs: []int64{0}}
+	shared := dbCluster.InstanceClaim{SharedCPUs: []dbCluster.NodeCount{{NUMANode: 0, Count: 1}}}
+
+	tests := []struct {
+		name  string
+		pool  string
+		claim dbCluster.InstanceClaim
+		want  string
+	}{
+		{name: "Dedicated", pool: CPUPoolDedicated, claim: shared, want: CPUPoolDedicated},
+		{name: "Shared", pool: CPUPoolShared, claim: dedicated, want: CPUPoolShared},
+		{name: "prefer_dedicated keeps dedicated", pool: CPUPoolPreferDedicated, claim: dedicated, want: CPUPoolDedicated},
+		{name: "prefer_dedicated keeps shared", pool: CPUPoolPreferDedicated, claim: shared, want: CPUPoolShared},
+		{name: "prefer_dedicated without CPUs", pool: CPUPoolPreferDedicated, want: CPUPoolShared},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, PoolFor(tt.pool, tt.claim).Name())
+		})
+	}
+
+	assert.Nil(t, PoolFor("", dedicated))
+}
+
+func TestCPUPoolHolds(t *testing.T) {
+	claim := dbCluster.InstanceClaim{
+		DedicatedCPUs:   []int64{0, 1},
+		DedicatedOnNode: map[int64]int64{0: 2},
+		SharedCPUs:      []dbCluster.NodeCount{{NUMANode: 1, Count: 3}, {NUMANode: 2, Count: 1}},
+	}
+
+	assert.Equal(t, int64(2), PoolNamed(CPUPoolDedicated).Holds(claim))
+	assert.Equal(t, int64(4), PoolNamed(CPUPoolShared).Holds(claim))
+	assert.Equal(t, int64(6), CPUsOf(claim))
+	assert.Equal(t, int64(0), CPUsOf(dbCluster.InstanceClaim{}))
+}
+
+func TestCPUPoolOnNodes(t *testing.T) {
+	claim := dbCluster.InstanceClaim{
+		DedicatedCPUs:   []int64{0, 1},
+		DedicatedOnNode: map[int64]int64{0: 2},
+		SharedCPUs:      []dbCluster.NodeCount{{NUMANode: 1, Count: 3}},
+	}
+
+	dedicated := PoolNamed(CPUPoolDedicated)
+	shared := PoolNamed(CPUPoolShared)
+	assert.True(t, dedicated.OnNodes(claim, nil))
+	assert.True(t, shared.OnNodes(claim, nil))
+	assert.True(t, dedicated.OnNodes(claim, []int64{0}))
+	assert.False(t, shared.OnNodes(claim, []int64{0}))
+	assert.False(t, dedicated.OnNodes(claim, []int64{1}))
+	assert.True(t, shared.OnNodes(claim, []int64{1}))
+}

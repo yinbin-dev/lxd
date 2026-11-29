@@ -19,6 +19,12 @@ type CPUPool interface {
 
 	// Take adds count CPUs of the pool on node to plan, the CPUs in held first.
 	Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity, node int64, count int64, held HeldCPUs)
+
+	// Holds returns the CPUs of the pool in claim.
+	Holds(claim dbCluster.InstanceClaim) int64
+
+	// OnNodes reports whether the CPUs of the pool in claim are all on nodes. Empty nodes permit each node.
+	OnNodes(claim dbCluster.InstanceClaim, nodes []int64) bool
 }
 
 // CPUPools returns the dedicated pool and the shared pool.
@@ -48,6 +54,30 @@ func PoolOf(claim dbCluster.InstanceClaim) CPUPool {
 	}
 
 	return nil
+}
+
+// PoolFor returns the pool that the CPU request pool asks for, and nil for a different value. prefer_dedicated keeps
+// the dedicated pool of claim, and gives the shared pool if not.
+func PoolFor(pool string, claim dbCluster.InstanceClaim) CPUPool {
+	if pool != CPUPoolPreferDedicated {
+		return PoolNamed(pool)
+	}
+
+	if len(claim.DedicatedCPUs) > 0 {
+		return &dedicatedPool{}
+	}
+
+	return sharedPool{}
+}
+
+// CPUsOf returns the CPUs of claim in the two pools: its dedicated CPUs and its shared capacity.
+func CPUsOf(claim dbCluster.InstanceClaim) int64 {
+	var count int64
+	for _, pool := range CPUPools() {
+		count += pool.Holds(claim)
+	}
+
+	return count
 }
 
 // dedicatedPool gives CPU IDs that one instance holds exclusively.
@@ -96,6 +126,26 @@ func (p *dedicatedPool) Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity,
 	plan.DedicatedCPUs = append(plan.DedicatedCPUs, cpus...)
 }
 
+// Holds returns the dedicated CPUs of claim.
+func (*dedicatedPool) Holds(claim dbCluster.InstanceClaim) int64 {
+	return int64(len(claim.DedicatedCPUs))
+}
+
+// OnNodes reports whether the dedicated CPUs of claim are all on nodes.
+func (*dedicatedPool) OnNodes(claim dbCluster.InstanceClaim, nodes []int64) bool {
+	if len(nodes) == 0 {
+		return true
+	}
+
+	for node := range claim.DedicatedOnNode {
+		if !slices.Contains(nodes, node) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // sharedPool gives a count of CPUs on a NUMA node that many instances share.
 type sharedPool struct{}
 
@@ -128,6 +178,31 @@ func (sharedPool) Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity, node 
 		NUMANode:     node,
 		Quantity:     count,
 	})
+}
+
+// Holds returns the shared capacity of claim.
+func (sharedPool) Holds(claim dbCluster.InstanceClaim) int64 {
+	var count int64
+	for _, shared := range claim.SharedCPUs {
+		count += shared.Count
+	}
+
+	return count
+}
+
+// OnNodes reports whether the shared capacity of claim is all on nodes.
+func (sharedPool) OnNodes(claim dbCluster.InstanceClaim, nodes []int64) bool {
+	if len(nodes) == 0 {
+		return true
+	}
+
+	for _, shared := range claim.SharedCPUs {
+		if !slices.Contains(nodes, shared.NUMANode) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // sharedInventoryID returns the ID of the cpu_shared inventory row of node.

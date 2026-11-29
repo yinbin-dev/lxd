@@ -100,6 +100,10 @@ func (m *MetricSet) String() string {
 		ReplicatorLastSuccessOldestSnapshotTimestamp,
 		DevicesWithoutNUMANode,
 		CPUTopologyUnknown,
+		CapabilityUnitsAvailable,
+		CapabilityUnitsTotal,
+		CPUSharedAllocated,
+		CPUSharedCapacity,
 	}
 
 	for _, metricType := range metricTypes {

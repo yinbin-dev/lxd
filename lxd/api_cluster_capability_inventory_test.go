@@ -104,3 +104,32 @@ func TestMemberCapabilities(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestCapabilityMetrics(t *testing.T) {
+	clusterDB, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	err := clusterDB.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		seedCapabilityInventory(t, ctx, tx)
+
+		set, err := capabilityMetrics(ctx, tx)
+		require.NoError(t, err)
+
+		out := set.String()
+		for _, line := range []string{
+			`lxd_capability_units_total{resource_type="gpu_physical"} 1`,
+			`lxd_capability_units_available{resource_type="gpu_physical"} 0`,
+			`lxd_capability_units_total{resource_type="cpu_shared"} 4`,
+			`lxd_capability_units_available{resource_type="cpu_shared"} 3`,
+			`lxd_capability_units_total{resource_type="cpu_dedicated"} 2`,
+			`lxd_capability_units_available{resource_type="cpu_dedicated"} 1`,
+			`lxd_cpu_shared_capacity{numa_node="0"} 4`,
+			`lxd_cpu_shared_allocated{numa_node="0"} 1`,
+		} {
+			assert.Contains(t, out, line)
+		}
+
+		return nil
+	})
+	require.NoError(t, err)
+}

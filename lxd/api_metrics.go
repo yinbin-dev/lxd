@@ -562,6 +562,13 @@ func internalMetrics(ctx context.Context, s *state.State, tx *db.ClusterTx, proj
 		for metricType, samples := range metrics.CapabilitySamples() {
 			out.AddSamples(metricType, samples...)
 		}
+
+		capabilitySet, err := capabilityMetrics(ctx, tx)
+		if err != nil {
+			logger.Warn("Failed getting capability metrics", logger.Ctx{"err": err})
+		} else {
+			out.Merge(capabilitySet)
+		}
 	}
 
 	// Daemon uptime

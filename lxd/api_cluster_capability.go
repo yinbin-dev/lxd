@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"maps"
 	"net/http"
+	"slices"
+	"strconv"
 
 	"github.com/canonical/lxd/lxd/auth"
 	"github.com/canonical/lxd/lxd/db"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
+	"github.com/canonical/lxd/lxd/metrics"
 	"github.com/canonical/lxd/lxd/response"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/entity"
@@ -125,4 +129,60 @@ func memberCapabilities(member db.NodeInfo, rows []dbCluster.InventoryRow, usage
 	}
 
 	return capabilities
+}
+
+// capabilityMetrics returns the capacity gauges of the local member: the units of each resource type and their
+// free part, and the shared CPU capacity and its use on each NUMA node.
+func capabilityMetrics(ctx context.Context, tx *db.ClusterTx) (*metrics.MetricSet, error) {
+	out := metrics.NewMetricSet(nil)
+	nodeID := tx.GetNodeID()
+
+	rows, err := dbCluster.GetNodeResourceInventory(ctx, tx.Tx(), nodeID)
+	if err != nil {
+		return nil, err
+	}
+
+	usage, err := dbCluster.GetNodeResourceUsage(ctx, tx.Tx(), nodeID)
+	if err != nil {
+		return nil, err
+	}
+
+	total := map[string]int64{}
+	available := map[string]int64{}
+	for _, row := range rows {
+		name := dbCluster.ResourceTypeName(row.ResourceType)
+		total[name] += row.Limit()
+		available[name] += max(0, row.Limit()-usage[row.ID])
+
+		if row.ResourceType == dbCluster.ResourceTypeCPUShared {
+			labels := map[string]string{"numa_node": strconv.FormatInt(row.NUMANode, 10)}
+			out.AddSamples(metrics.CPUSharedCapacity, metrics.Sample{Labels: labels, Value: float64(row.Limit())})
+			out.AddSamples(metrics.CPUSharedAllocated, metrics.Sample{Labels: labels, Value: float64(usage[row.ID])})
+		}
+	}
+
+	cpus, err := dbCluster.GetNodeCPUs(ctx, tx.Tx(), nodeID)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, cpu := range cpus {
+		if cpu.Pool == dbCluster.ResourceTypeCPUShared {
+			continue // The cpu_shared inventory rows count the shared pool, with its overcommit.
+		}
+
+		name := dbCluster.ResourceTypeName(cpu.Pool)
+		total[name]++
+		if cpu.Pool == dbCluster.ResourceTypeCPUDedicated && cpu.InstanceID == nil {
+			available[name]++
+		}
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(total)) {
+		labels := map[string]string{"resource_type": name}
+		out.AddSamples(metrics.CapabilityUnitsTotal, metrics.Sample{Labels: labels, Value: float64(total[name])})
+		out.AddSamples(metrics.CapabilityUnitsAvailable, metrics.Sample{Labels: labels, Value: float64(available[name])})
+	}
+
+	return out, nil
 }

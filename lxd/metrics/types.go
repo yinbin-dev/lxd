@@ -22,8 +22,16 @@ const (
 	APIOngoingRequests
 	// CPUTopologyUnknown represents a member that reports no usable core topology.
 	CPUTopologyUnknown
+	// CPUSharedAllocated represents the shared CPU capacity that instances hold on a NUMA node.
+	CPUSharedAllocated
+	// CPUSharedCapacity represents the shared CPU capacity of a NUMA node, after overcommit.
+	CPUSharedCapacity
 	// CPUs represents the total number of effective CPUs.
 	CPUs
+	// CapabilityUnitsAvailable represents the units of a resource type that placement can still give out on this member.
+	CapabilityUnitsAvailable
+	// CapabilityUnitsTotal represents the units of a resource type on this member.
+	CapabilityUnitsTotal
 	// CPUSecondsTotal represents the total CPU seconds used.
 	CPUSecondsTotal
 	// DevicesWithoutNUMANode represents the GPUs and network cards for which the kernel reports no NUMA node.
@@ -173,6 +181,10 @@ var MetricNames = map[MetricType]string{
 	APIOngoingRequests:             "lxd_api_requests_ongoing",
 	CPUSecondsTotal:                "lxd_cpu_seconds_total",
 	CPUs:                           "lxd_cpu_effective_total",
+	CapabilityUnitsAvailable:       "lxd_capability_units_available",
+	CapabilityUnitsTotal:           "lxd_capability_units_total",
+	CPUSharedAllocated:             "lxd_cpu_shared_allocated",
+	CPUSharedCapacity:              "lxd_cpu_shared_capacity",
 	CPUTopologyUnknown:             "lxd_cpu_topology_unknown",
 	DevicesWithoutNUMANode:         "lxd_devices_without_numa_node",
 	DiskReadBytesTotal:             "lxd_disk_read_bytes_total",
@@ -251,6 +263,10 @@ var MetricHeaders = map[MetricType]string{
 	APIOngoingRequests:             "# HELP lxd_api_requests_ongoing The number of API requests currently being handled.",
 	CPUSecondsTotal:                "# HELP lxd_cpu_seconds_total The total number of CPU time used in seconds.",
 	CPUs:                           "# HELP lxd_cpu_effective_total The total number of effective CPUs.",
+	CapabilityUnitsAvailable:       "# HELP lxd_capability_units_available The units of a resource type that placement can still give out on this member.",
+	CapabilityUnitsTotal:           "# HELP lxd_capability_units_total The units of a resource type on this member, after overcommit.",
+	CPUSharedAllocated:             "# HELP lxd_cpu_shared_allocated The shared CPU capacity that instances hold on a NUMA node.",
+	CPUSharedCapacity:              "# HELP lxd_cpu_shared_capacity The shared CPU capacity of a NUMA node, after overcommit.",
 	CPUTopologyUnknown:             "# HELP lxd_cpu_topology_unknown 1 when this member reports no usable core topology, and LXD uses an SMT width of 1.",
 	DevicesWithoutNUMANode:         "# HELP lxd_devices_without_numa_node The GPUs and network cards without a NUMA node from the kernel, on a member with more than one NUMA node.",
 	DiskReadBytesTotal:             "# HELP lxd_disk_read_bytes_total The total number of bytes read.",

@@ -79,3 +79,14 @@ func TestCPUPoolTake(t *testing.T) {
 	assert.Equal(t, []PlannedUnit{{InventoryID: 11, ResourceType: dbCluster.ResourceTypeCPUShared, NUMANode: 1, Quantity: 2}}, plan.Units)
 	assert.Empty(t, plan.DedicatedCPUs)
 }
+
+func TestPoolOf(t *testing.T) {
+	dedicated := dbCluster.InstanceClaim{DedicatedCPUs: []int64{0}}
+	shared := dbCluster.InstanceClaim{SharedCPUs: []dbCluster.NodeCount{{NUMANode: 0, Count: 1}}}
+	both := dbCluster.InstanceClaim{DedicatedCPUs: []int64{0}, SharedCPUs: shared.SharedCPUs}
+
+	assert.Equal(t, CPUPoolDedicated, PoolOf(dedicated).Name())
+	assert.Equal(t, CPUPoolShared, PoolOf(shared).Name())
+	assert.Equal(t, CPUPoolDedicated, PoolOf(both).Name())
+	assert.Nil(t, PoolOf(dbCluster.InstanceClaim{}))
+}

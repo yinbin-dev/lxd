@@ -34,6 +34,19 @@ func PoolNamed(name string) CPUPool {
 	return nil
 }
 
+// PoolOf returns the pool of claim: dedicated when it holds a dedicated CPU, else shared when it holds shared
+// capacity. It returns nil for a claim without CPUs.
+func PoolOf(claim dbCluster.InstanceClaim) CPUPool {
+	switch {
+	case len(claim.DedicatedCPUs) > 0:
+		return &dedicatedPool{}
+	case len(claim.SharedCPUs) > 0:
+		return sharedPool{}
+	}
+
+	return nil
+}
+
 // dedicatedPool gives CPU IDs that one instance holds exclusively.
 type dedicatedPool struct {
 	free []dbCluster.FreeCPU // The free dedicated CPUs that the plan did not take, after the first Take.

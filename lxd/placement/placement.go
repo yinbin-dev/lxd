@@ -60,6 +60,15 @@ type ClaimPlan = models.ClaimPlan
 // UnmetPreference is a preference that a claim plan does not supply.
 type UnmetPreference = models.UnmetPreference
 
+// CPUPool is one pool of the CPUs of a member that a claim takes from.
+type CPUPool = models.CPUPool
+
+// PoolOf returns the pool of claim: dedicated when it holds a dedicated CPU, else shared when it holds shared
+// capacity. It returns nil for a claim without CPUs.
+func PoolOf(claim dbCluster.InstanceClaim) CPUPool {
+	return models.PoolOf(claim)
+}
+
 // CPU pools that PoolOf returns.
 const (
 	CPUPoolShared    = models.CPUPoolShared

@@ -15,11 +15,13 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/canonical/lxd/lxd/cgroup"
+	"github.com/canonical/lxd/lxd/db"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/lxd/device"
 	"github.com/canonical/lxd/lxd/instance"
 	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/linux"
+	"github.com/canonical/lxd/lxd/placement"
 	"github.com/canonical/lxd/lxd/resources"
 	"github.com/canonical/lxd/lxd/state"
 	"github.com/canonical/lxd/shared"
@@ -536,6 +538,7 @@ func deviceTaskBalance(s *state.State) {
 	// With capability placement, the balancer gives out only the CPUs of the shared pool of the member.
 	balanceCPUs := cpus
 	restricted := false
+	claims := map[int64]dbCluster.InstanceClaim{}
 	if features.IsEnabled(features.CapabilityPlacement) {
 		pools, err := localCPUPools(context.TODO(), s)
 		if err != nil {
@@ -546,6 +549,16 @@ func deviceTaskBalance(s *state.State) {
 		if len(pools[dbCluster.ResourceTypeCPUShared]) > 0 {
 			balanceCPUs = intersectCPUs(cpus, pools[dbCluster.ResourceTypeCPUShared])
 			restricted = true
+		}
+
+		// One read gives the claims of all instances of this member.
+		err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+			claims, err = dbCluster.GetNodeInstanceClaims(ctx, tx.Tx(), tx.GetNodeID())
+			return err
+		})
+		if err != nil {
+			logger.Error("Failed reading the CPU claims", logger.Ctx{"err": err})
+			return
 		}
 	}
 
@@ -582,6 +595,18 @@ func deviceTaskBalance(s *state.State) {
 			} else {
 				cpulimit = strconv.Itoa(len(balanceCPUs))
 			}
+		}
+
+		// The claim of an instance decides its CPUs: its dedicated CPUs, or its share of the shared pool of each
+		// claimed NUMA node. A cpuset in limits.cpu names the CPUs itself, and its claim is only accounting.
+		claim, hasClaim := claims[int64(c.ID())]
+		if hasClaim && validate.IsStaticCPUPinning(cpulimit) != nil && placement.PoolOf(claim) != nil {
+			if c.InitPID() <= 0 {
+				continue
+			}
+
+			balanceClaim(c, claim, cpus, balanceCPUs, numaNodeToCPU, fixedInstances, maskedInstances)
+			continue
 		}
 
 		// Determine CPU pinning strategy and static pinning settings.
@@ -694,6 +719,36 @@ func deviceTaskBalance(s *state.State) {
 		if err != nil {
 			logger.Error("Error setting CPU affinity for the instance", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
 		}
+	}
+}
+
+// balanceClaim adds the CPUs of the claim of inst to the pinning of the balancer. Dedicated CPUs are a fixed pin.
+// A shared claim takes the CPUs with the least load from the shared CPUs of each claimed NUMA node, as many as the
+// claim holds on that node. A VM without a pin gets one wide mask on the shared CPUs of the claimed nodes.
+func balanceClaim(inst instance.Instance, claim dbCluster.InstanceClaim, cpus []int64, balanceCPUs []int64, numaNodeToCPU map[int64][]int64, fixedInstances map[int64][]instance.Instance, maskedInstances map[instance.Instance][]string) {
+	pool := placement.PoolOf(claim)
+	if pool != nil && pool.Name() == placement.CPUPoolDedicated {
+		fillFixedInstances(fixedInstances, inst, cpus, claim.DedicatedCPUs, len(claim.DedicatedCPUs), false)
+		return
+	}
+
+	conf := inst.ExpandedConfig()
+	unpinnedVM := inst.Type() == instancetype.VM && conf["limits.cpu.pin_strategy"] != "auto"
+
+	var total int64
+	var claimedShared []int64
+	for _, shared := range claim.SharedCPUs {
+		nodeShared := intersectCPUs(numaNodeToCPU[shared.NUMANode], balanceCPUs)
+		claimedShared = append(claimedShared, nodeShared...)
+		total += shared.Count
+
+		if !unpinnedVM {
+			fillFixedInstances(fixedInstances, inst, balanceCPUs, nodeShared, int(shared.Count), true)
+		}
+	}
+
+	if unpinnedVM {
+		maskedInstances[inst] = wideCPUMask(claimedShared, int(total))
 	}
 }
 

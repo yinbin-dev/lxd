@@ -535,6 +535,7 @@ func deviceTaskBalance(s *state.State) {
 
 	// With capability placement, the balancer gives out only the CPUs of the shared pool of the member.
 	balanceCPUs := cpus
+	restricted := false
 	if features.IsEnabled(features.CapabilityPlacement) {
 		pools, err := localCPUPools(context.TODO(), s)
 		if err != nil {
@@ -544,6 +545,7 @@ func deviceTaskBalance(s *state.State) {
 
 		if len(pools[dbCluster.ResourceTypeCPUShared]) > 0 {
 			balanceCPUs = intersectCPUs(cpus, pools[dbCluster.ResourceTypeCPUShared])
+			restricted = true
 		}
 	}
 
@@ -561,6 +563,7 @@ func deviceTaskBalance(s *state.State) {
 
 	fixedInstances := map[int64][]instance.Instance{}
 	balancedInstances := map[instance.Instance]int{}
+	maskedInstances := map[instance.Instance][]string{}
 	for _, c := range instances {
 		conf := c.ExpandedConfig()
 		cpuNodes := conf["limits.cpu.nodes"]
@@ -586,6 +589,12 @@ func deviceTaskBalance(s *state.State) {
 		cpuPinStrategy := conf["limits.cpu.pin_strategy"]
 		err = validate.IsStaticCPUPinning(cpulimit)
 		if err != nil && c.Type() == instancetype.VM && cpuPinStrategy != "auto" {
+			// A VM without a pin runs on the CPUs that the balancer gives out, with one wide mask for each vCPU.
+			count, err := strconv.Atoi(cpulimit)
+			if restricted && err == nil && c.InitPID() > 0 {
+				maskedInstances[c] = wideCPUMask(numaPool(numaCpus, balanceCPUs, restricted), count)
+			}
+
 			continue
 		}
 
@@ -603,7 +612,7 @@ func deviceTaskBalance(s *state.State) {
 			// Load-balance
 			count = min(count, len(balanceCPUs))
 			if len(numaCpus) > 0 {
-				fillFixedInstances(fixedInstances, c, balanceCPUs, intersectCPUs(numaCpus, balanceCPUs), count, true)
+				fillFixedInstances(fixedInstances, c, balanceCPUs, numaPool(numaCpus, balanceCPUs, restricted), count, true)
 			} else {
 				balancedInstances[c] = count
 			}
@@ -671,6 +680,14 @@ func deviceTaskBalance(s *state.State) {
 		}
 	}
 
+	// Set the wide masks of the VMs without a pin.
+	for inst, set := range maskedInstances {
+		err = inst.SetAffinity(set)
+		if err != nil {
+			logger.Error("Error setting CPU affinity for the instance", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
+		}
+	}
+
 	// Set the new pinning
 	for inst, set := range pinning {
 		err = inst.SetAffinity(set)
@@ -678,6 +695,37 @@ func deviceTaskBalance(s *state.State) {
 			logger.Error("Error setting CPU affinity for the instance", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
 		}
 	}
+}
+
+// wideCPUMask returns count copies of the CPU list of cpus, one for each vCPU thread.
+func wideCPUMask(cpus []int64, count int) []string {
+	ids := make([]string, 0, len(cpus))
+	for _, cpu := range cpus {
+		ids = append(ids, strconv.FormatInt(cpu, 10))
+	}
+
+	list := strings.Join(ids, ",")
+	set := make([]string, 0, count)
+	for range count {
+		set = append(set, list)
+	}
+
+	return set
+}
+
+// numaPool returns the CPUs that the balancer gives out to an instance whose NUMA nodes have the CPUs numaCPUs. A
+// balancer restricted to the shared pool gives out only the CPUs of numaCPUs in balanceCPUs. Without NUMA nodes, the
+// pool is balanceCPUs.
+func numaPool(numaCPUs []int64, balanceCPUs []int64, restricted bool) []int64 {
+	if len(numaCPUs) == 0 {
+		return balanceCPUs
+	}
+
+	if !restricted {
+		return numaCPUs
+	}
+
+	return intersectCPUs(numaCPUs, balanceCPUs)
 }
 
 // intersectCPUs returns the CPUs of cpus that are also in pool, in the order of cpus.

@@ -144,3 +144,45 @@ func TestGetNodeResourceInventoryFiltersTypes(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, ResourceTypeNICAccel, rows[0].ResourceType)
 }
+
+func TestGetClusterResourceInventory(t *testing.T) {
+	db := newInventoryTestDB(t)
+	ctx := t.Context()
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	_, err = tx.ExecContext(ctx, `INSERT INTO nodes (id, name, description, address, schema, api_extensions, arch) VALUES (2, 'n2', '', '10.0.0.2', 1, 1, 2)`)
+	require.NoError(t, err)
+
+	require.NoError(t, ReplaceNodeDeviceInventory(ctx, tx, 1, []InventoryRow{{ResourceType: ResourceTypeNICAccel, GroupKey: "numa0", Capacity: 8}}))
+	require.NoError(t, ReplaceNodeDeviceInventory(ctx, tx, 2, []InventoryRow{
+		{ResourceType: ResourceTypeNICAccel, GroupKey: "numa1", NUMANode: 1, Capacity: 8},
+		{ResourceType: ResourceTypeGPUPhysical, GroupKey: "10de:2331@numa0", Capacity: 2},
+	}))
+
+	_, err = tx.ExecContext(ctx, `INSERT INTO instance_resource_usage (node_resource_inventory_id, quantity, instance_id, device)
+SELECT id, 2, 1, 'eth0' FROM nodes_resource_inventory WHERE node_id = 1`)
+	require.NoError(t, err)
+
+	inventory, usage, err := GetClusterResourceInventory(ctx, tx)
+	require.NoError(t, err)
+	require.Len(t, inventory[1], 1)
+	require.Len(t, inventory[2], 2)
+
+	for nodeID, rows := range inventory {
+		want, err := GetNodeResourceInventory(ctx, tx, nodeID)
+		require.NoError(t, err)
+		assert.Equal(t, want, rows)
+
+		wantUsage, err := GetNodeResourceUsage(ctx, tx, nodeID)
+		require.NoError(t, err)
+		for _, row := range rows {
+			assert.Equal(t, wantUsage[row.ID], usage[row.ID])
+		}
+	}
+
+	assert.Equal(t, map[int64]int64{inventory[1][0].ID: 2}, usage)
+}

@@ -146,6 +146,42 @@ SELECT id, node_id, resource_type_id, group_key, pci_address, mig_gi, mig_ci, nu
 	return scanInventoryRows(ctx, tx, stmt, args...)
 }
 
+// GetClusterResourceInventory returns the inventory rows of all members by member ID, and for each inventory row with
+// usage the sum of the quantities of its usage rows.
+func GetClusterResourceInventory(ctx context.Context, tx *sql.Tx) (map[int64][]InventoryRow, map[int64]int64, error) {
+	rows, err := scanInventoryRows(ctx, tx, `
+SELECT id, node_id, resource_type_id, group_key, pci_address, mig_gi, mig_ci, numa_node, capacity, overcommit, attributes
+  FROM nodes_resource_inventory
+ ORDER BY node_id, resource_type_id, group_key`)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	byNode := map[int64][]InventoryRow{}
+	for _, row := range rows {
+		byNode[row.NodeID] = append(byNode[row.NodeID], row)
+	}
+
+	usage := map[int64]int64{}
+	err = query.Scan(ctx, tx, `
+SELECT node_resource_inventory_id, SUM(quantity) FROM instance_resource_usage GROUP BY node_resource_inventory_id`,
+		func(scan func(dest ...any) error) error {
+			var id, quantity int64
+			err := scan(&id, &quantity)
+			if err != nil {
+				return err
+			}
+
+			usage[id] = quantity
+			return nil
+		})
+	if err != nil {
+		return nil, nil, fmt.Errorf("Failed reading the resource usage of the members: %w", err)
+	}
+
+	return byNode, usage, nil
+}
+
 // scanInventoryRows runs stmt and returns its rows of the nodes_resource_inventory table.
 func scanInventoryRows(ctx context.Context, tx *sql.Tx, stmt string, args ...any) ([]InventoryRow, error) {
 	var rows []InventoryRow

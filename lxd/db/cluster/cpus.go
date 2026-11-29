@@ -89,6 +89,29 @@ SELECT cpu, core, l2_domain, cache_domain, numa_node, resource_type_id, instance
 	return cpus, nil
 }
 
+// GetClusterCPUs returns the nodes_cpus rows of all members by member ID, by CPU number.
+func GetClusterCPUs(ctx context.Context, tx *sql.Tx) (map[int64][]CPURow, error) {
+	cpus := map[int64][]CPURow{}
+	err := query.Scan(ctx, tx, `
+SELECT node_id, cpu, core, l2_domain, cache_domain, numa_node, resource_type_id, instance_id FROM nodes_cpus ORDER BY node_id, cpu`,
+		func(scan func(dest ...any) error) error {
+			var nodeID int64
+			var cpu CPURow
+			err := scan(&nodeID, &cpu.CPU, &cpu.Core, &cpu.L2Domain, &cpu.CacheDomain, &cpu.NUMANode, &cpu.Pool, &cpu.InstanceID)
+			if err != nil {
+				return err
+			}
+
+			cpus[nodeID] = append(cpus[nodeID], cpu)
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("Failed reading the CPUs of the members: %w", err)
+	}
+
+	return cpus, nil
+}
+
 // NodeHasCPUClaims reports whether an instance holds a dedicated CPU or shared CPU capacity on member nodeID.
 func NodeHasCPUClaims(ctx context.Context, tx *sql.Tx, nodeID int64) (bool, error) {
 	var count int

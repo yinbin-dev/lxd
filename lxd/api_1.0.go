@@ -189,6 +189,11 @@ var failureDomainPlacementCmds = []APIEndpoint{
 	clusterFailureDomainsCmd,
 }
 
+// capabilityPlacementCmds are the API endpoints gated behind the capability_placement feature preview.
+var capabilityPlacementCmds = []APIEndpoint{
+	clusterCapabilitiesCmd,
+}
+
 // init adds the API endpoints of the enabled feature previews to api10.
 func init() {
 	if features.IsEnabled(features.ChangedBlockTracking) {
@@ -197,6 +202,10 @@ func init() {
 
 	if features.IsEnabled(features.FailureDomainPlacement) {
 		api10 = append(api10, failureDomainPlacementCmds...)
+	}
+
+	if features.IsEnabled(features.CapabilityPlacement) {
+		api10 = append(api10, capabilityPlacementCmds...)
 	}
 }
 
@@ -299,6 +308,7 @@ func api10Get(d *Daemon, r *http.Request) response.Response {
 	hiddenExtensions := map[string]features.Feature{
 		"storage_volume_block_tracking": features.ChangedBlockTracking,
 		"cluster_failure_domains":       features.FailureDomainPlacement,
+		"cluster_member_capabilities":   features.CapabilityPlacement,
 	}
 
 	apiExtensions := slices.DeleteFunc(slices.Clone(version.APIExtensions), func(ext string) bool {

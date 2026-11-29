@@ -1,0 +1,45 @@
+//go:build linux && cgo && !agent
+
+package cluster
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestGetNodeResourceUsage(t *testing.T) {
+	db := newInventoryTestDB(t)
+	ctx := t.Context()
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	require.NoError(t, ReplaceNodeDeviceInventory(ctx, tx, 1, []InventoryRow{
+		{ResourceType: ResourceTypeNICAccel, GroupKey: "numa0", NUMANode: 0, Capacity: 8},
+		{ResourceType: ResourceTypeNICAccel, GroupKey: "numa1", NUMANode: 1, Capacity: 8},
+	}))
+
+	_, err = tx.ExecContext(ctx, `INSERT INTO instance_resource_usage (node_resource_inventory_id, quantity, instance_id, device)
+SELECT id, 1, 1, 'eth0' FROM nodes_resource_inventory WHERE group_key = 'numa0'`)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `INSERT INTO instance_resource_usage (node_resource_inventory_id, quantity, instance_id, device)
+SELECT id, 1, 1, 'eth1' FROM nodes_resource_inventory WHERE group_key = 'numa0'`)
+	require.NoError(t, err)
+
+	rows, err := GetNodeResourceInventory(ctx, tx, 1)
+	require.NoError(t, err)
+
+	usage, err := GetNodeResourceUsage(ctx, tx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, map[int64]int64{rows[0].ID: 2}, usage)
+}
+
+func TestInventoryRowLimit(t *testing.T) {
+	assert.Equal(t, int64(13), InventoryRow{Capacity: 9, Overcommit: 150}.Limit())
+	assert.Equal(t, int64(115), InventoryRow{Capacity: 100, Overcommit: 115}.Limit())
+	assert.Equal(t, int64(1), InventoryRow{Capacity: 1, Overcommit: 100}.Limit())
+}

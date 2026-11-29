@@ -720,6 +720,73 @@ definitions:
         title: ClusterMember represents the a LXD node in the cluster.
         type: object
         x-go-package: github.com/canonical/lxd/shared/api
+    ClusterMemberCPU:
+        properties:
+            cache_domain:
+                description: Lowest CPU number of the CPUs that share the last-level cache of the CPU on its NUMA node
+                example: 156
+                format: int64
+                type: integer
+                x-go-name: CacheDomain
+            core:
+                description: Lowest CPU number of the physical core of the CPU
+                example: 164
+                format: int64
+                type: integer
+                x-go-name: Core
+            cpu:
+                description: CPU number that Linux gives the CPU
+                example: 164
+                format: int64
+                type: integer
+                x-go-name: CPU
+            held:
+                description: Whether an instance holds the CPU. Only a dedicated CPU can have a holder.
+                example: false
+                type: boolean
+                x-go-name: Held
+            l2_domain:
+                description: Lowest CPU number of the CPUs that share the L2 cache of the CPU on its NUMA node
+                example: 164
+                format: int64
+                type: integer
+                x-go-name: L2Domain
+            numa_node:
+                description: NUMA node of the CPU
+                example: 1
+                format: int64
+                type: integer
+                x-go-name: NUMANode
+            pool:
+                description: 'Pool of the CPU: cpu_dedicated, cpu_shared, cpu_reserved or cpu_excluded'
+                example: cpu_dedicated
+                type: string
+                x-go-name: Pool
+        title: ClusterMemberCPU is one CPU of a cluster member.
+        type: object
+        x-go-package: github.com/canonical/lxd/shared/api
+    ClusterMemberCapabilities:
+        properties:
+            cpus:
+                description: CPUs of the member with their pool. Empty when the member has no CPU classification.
+                items:
+                    $ref: '#/definitions/ClusterMemberCPU'
+                type: array
+                x-go-name: CPUs
+            member:
+                description: Name of the cluster member
+                example: server01
+                type: string
+                x-go-name: Member
+            resources:
+                description: GPU, accelerated NIC and shared CPU inventory of the member
+                items:
+                    $ref: '#/definitions/ClusterMemberResource'
+                type: array
+                x-go-name: Resources
+        title: ClusterMemberCapabilities is the hardware inventory of one cluster member, as capability placement sees it.
+        type: object
+        x-go-package: github.com/canonical/lxd/shared/api
     ClusterMemberConfigKey:
         description: |-
             The Value field is empty when getting clustering information with GET
@@ -943,6 +1010,50 @@ definitions:
                     type: string
                 type: array
                 x-go-name: Roles
+        type: object
+        x-go-package: github.com/canonical/lxd/shared/api
+    ClusterMemberResource:
+        properties:
+            capacity:
+                description: Number of units before overcommit
+                example: 2
+                format: int64
+                type: integer
+                x-go-name: Capacity
+            group_key:
+                description: 'Key of the group: a MIG device UUID, "<vendor>:<product>@numa<N>" or "numa<N>"'
+                example: 10de:2331@numa0
+                type: string
+                x-go-name: GroupKey
+            limit:
+                description: 'Number of units that placement can give out: capacity × overcommit / 100, rounded down'
+                example: 2
+                format: int64
+                type: integer
+                x-go-name: Limit
+            numa_node:
+                description: NUMA node of the units
+                example: 0
+                format: int64
+                type: integer
+                x-go-name: NUMANode
+            pci_address:
+                description: PCI address of the parent GPU of a MIG device
+                example: "0000:01:00.0"
+                type: string
+                x-go-name: PCIAddress
+            type:
+                description: 'Resource type: gpu_mig, gpu_physical, gpu_sriov, nic_accel or cpu_shared'
+                example: gpu_physical
+                type: string
+                x-go-name: Type
+            used:
+                description: Number of units that instances hold
+                example: 1
+                format: int64
+                type: integer
+                x-go-name: Used
+        title: ClusterMemberResource is one group of interchangeable units of a cluster member.
         type: object
         x-go-package: github.com/canonical/lxd/shared/api
     ClusterMemberState:
@@ -11408,6 +11519,45 @@ paths:
                 "500":
                     $ref: '#/responses/InternalServerError'
             summary: Update the cluster configuration
+            tags:
+                - cluster
+    /1.0/cluster/capabilities:
+        get:
+            description: |-
+                Returns, for each cluster member, the GPU, accelerated NIC and shared CPU inventory with its use, and the CPUs
+                of the member with their pool. Requires the capability_placement feature preview.
+            operationId: cluster_capabilities_get
+            produces:
+                - application/json
+            responses:
+                "200":
+                    description: API endpoints
+                    schema:
+                        description: Sync response
+                        properties:
+                            metadata:
+                                description: The inventory of each member
+                                items:
+                                    $ref: '#/definitions/ClusterMemberCapabilities'
+                                type: array
+                            status:
+                                description: Status description
+                                example: Success
+                                type: string
+                            status_code:
+                                description: Status code
+                                example: 200
+                                type: integer
+                            type:
+                                description: Response type
+                                example: sync
+                                type: string
+                        type: object
+                "403":
+                    $ref: '#/responses/Forbidden'
+                "500":
+                    $ref: '#/responses/InternalServerError'
+            summary: Get the capability inventory of the cluster members
             tags:
                 - cluster
     /1.0/cluster/certificate:

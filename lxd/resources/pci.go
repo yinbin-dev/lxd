@@ -150,3 +150,13 @@ func GetPCI() (*api.ResourcesPCI, error) {
 
 	return &pci, nil
 }
+
+// PCIDeviceHasNUMANode reports whether the kernel gives a NUMA node for the PCI device at pciAddress.
+func PCIDeviceHasNUMANode(pciAddress string) (bool, error) {
+	_, known, err := readNUMANode(filepath.Join(sysBusPci, pciAddress))
+	if err != nil {
+		return false, err
+	}
+
+	return known, nil
+}

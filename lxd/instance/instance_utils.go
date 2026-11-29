@@ -111,6 +111,12 @@ func ValidConfig(sysOS *sys.OS, config map[string]string, expanded bool, instanc
 		return errors.New(`CPU pinning specified, but pinning strategy is set to "auto"`)
 	}
 
+	// A cpuset names the CPUs, so no pool selection can occur for it.
+	cpuPool := config["limits.cpu.pool"]
+	if err == nil && (cpuPool == "dedicated" || cpuPool == "prefer_dedicated") {
+		return fmt.Errorf(`"limits.cpu.pool=%s" cannot be used with a "limits.cpu" cpuset`, cpuPool)
+	}
+
 	return nil
 }
 

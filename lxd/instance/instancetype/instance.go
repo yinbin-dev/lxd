@@ -9,6 +9,7 @@ import (
 
 	"github.com/canonical/lxd/shared"
 	"github.com/canonical/lxd/shared/api"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/units"
 	"github.com/canonical/lxd/shared/validate"
 )
@@ -246,6 +247,29 @@ var InstanceConfigKeysAny = map[string]func(value string) error{
 	//  liveupdate: yes
 	//  shortdesc: Which NUMA nodes to place the instance CPUs on
 	"limits.cpu.nodes": validate.Optional(validate.IsValidCPUSet),
+
+	// lxdmeta:generate(entities=instance; group=resource-limits; key=limits.cpu.pool)
+	// The CPU pool of the member that supplies the CPUs of the instance: `shared`, `dedicated`, or
+	// `prefer_dedicated`. `dedicated` gives CPUs that no other instance uses. `prefer_dedicated` gives dedicated
+	// CPUs when a member has them above its reserve, and shared CPUs if not. The key applies only when
+	// {config:option}`instance-resource-limits:limits.cpu` is a CPU count. Requires the `capability_placement`
+	// feature preview.
+	// ---
+	//  type: string
+	//  defaultdesc: `shared`
+	//  liveupdate: yes
+	//  shortdesc: CPU pool of the instance CPUs
+	"limits.cpu.pool": func(value string) error {
+		if value == "" {
+			return nil
+		}
+
+		if !features.IsEnabled(features.CapabilityPlacement) {
+			return errors.New("Requires the capability_placement feature preview")
+		}
+
+		return validate.IsOneOf("shared", "dedicated", "prefer_dedicated")(value)
+	},
 
 	// lxdmeta:generate(entities=instance; group=resource-limits; key=limits.disk.priority)
 	// Controls how much priority to give to the instance's I/O requests when under load.

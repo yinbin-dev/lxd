@@ -23,6 +23,15 @@ func nicValidationRules(requiredFields []string, optionalFields []string, instCo
 		//  managed: no
 		//  shortdesc: Enable hardware acceleration
 		"acceleration": validate.Optional(validate.IsOneOf("none", "sriov", "vdpa")),
+		// lxdmeta:generate(entities=device-nic-ovn; group=device-conf; key=required)
+		// Whether the instance must have an accelerated VF when {config:option}`device-nic-ovn-device-conf:acceleration`
+		// is `sriov` or `vdpa`. With `false`, the device starts without acceleration when placement finds no free VF.
+		// Requires the `capability_placement` feature preview.
+		// ---
+		//  type: bool
+		//  defaultdesc: `true`
+		//  shortdesc: Whether the accelerated VF is required
+		"required": validate.Optional(validate.IsBool),
 		// lxdmeta:generate(entities=device-nic-ovn; group=device-conf; key=acceleration.parent)
 		// Comma separated list of physical function (PF) interfaces to allocate virtual functions (VFs) from for hardware acceleration when {config:option}`device-nic-ovn-device-conf:acceleration` is enabled.
 		// In {config:option}`project-restricted:restricted` projects, it can only be used when {config:option}`project-restricted:restricted.virtual-machines.lowlevel` or {config:option}`project-restricted:restricted.containers.lowlevel` is set to `allow`.

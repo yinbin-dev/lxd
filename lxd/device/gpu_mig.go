@@ -14,7 +14,9 @@ import (
 	"github.com/canonical/lxd/lxd/instance"
 	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/resources"
+	"github.com/canonical/lxd/shared"
 	"github.com/canonical/lxd/shared/api"
+	"github.com/canonical/lxd/shared/features"
 )
 
 type gpuMIG struct {
@@ -37,6 +39,10 @@ func (d *gpuMIG) validateConfig(instConf instance.ConfigReader) error {
 		"mig.gi",
 		"mig.ci",
 		"mig.uuid",
+	}
+
+	if features.IsEnabled(features.CapabilityPlacement) {
+		optionalFields = append(optionalFields, "required")
 	}
 
 	err := d.config.Validate(gpuValidationRules(requiredFields, optionalFields))
@@ -93,20 +99,34 @@ func (d *gpuMIG) validateConfig(instConf instance.ConfigReader) error {
 				}
 			}
 
+			// A preferred device must leave placement a unit to select. A CDI "id" names one MIG device.
+			if shared.IsFalse(d.config["required"]) {
+				return errors.New(`Cannot use "required=false" when a CDI "id" names the MIG device`)
+			}
+
 			// CDI "id" is the only MIG selector needed.
 			return nil
 		}
 	}
 
-	// Without a CDI "id", require mig.uuid or mig.gi+mig.ci.
+	// Without a CDI "id", require mig.uuid or mig.gi+mig.ci. With capability placement, a device without a
+	// selector takes any free MIG device that placement selects.
 	if d.config["mig.uuid"] != "" {
 		for _, field := range []string{"mig.gi", "mig.ci"} {
 			if d.config[field] != "" {
 				return fmt.Errorf(`Cannot use %q when "mig.uuid" is set`, field)
 			}
 		}
+
+		if shared.IsFalse(d.config["required"]) {
+			return errors.New(`Cannot use "required=false" when "mig.uuid" names the MIG device`)
+		}
+	} else if features.IsEnabled(features.CapabilityPlacement) && d.config["mig.gi"] == "" && d.config["mig.ci"] == "" {
+		return nil
 	} else if d.config["mig.gi"] == "" || d.config["mig.ci"] == "" {
 		return errors.New(`Either "mig.uuid", both "mig.gi" and "mig.ci", or a CDI "id" must be set`)
+	} else if shared.IsFalse(d.config["required"]) {
+		return errors.New(`Cannot use "required=false" when "mig.gi" and "mig.ci" name the MIG device`)
 	}
 
 	return nil

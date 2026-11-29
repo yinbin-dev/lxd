@@ -35,6 +35,15 @@ func gpuValidationRules(requiredFields []string, optionalFields []string) map[st
 		//  type: string
 		//  shortdesc: Product ID of the parent GPU device
 		"productid": validate.Optional(validate.IsDeviceID),
+		// lxdmeta:generate(entities=device-gpu-{physical+mig+sriov}; group=device-conf; key=required)
+		// Whether the instance must have the GPU. With `false`, placement puts the instance on a member without a
+		// free GPU when no member has one, and LXD does not attach the device. Requires the `capability_placement`
+		// feature preview.
+		// ---
+		//  type: bool
+		//  defaultdesc: `true`
+		//  shortdesc: Whether the GPU is required
+		"required": validate.Optional(validate.IsBool),
 		// lxdmeta:generate(entities=device-gpu-physical; group=device-conf; key=id)
 		// The ID can either be the DRM card ID of the GPU device (container or VM) or a fully-qualified Container Device Interface (CDI) name (container only).
 		// Here are some examples of fully-qualified CDI names:

@@ -15,6 +15,7 @@ import (
 	"github.com/canonical/lxd/lxd/resources"
 	"github.com/canonical/lxd/lxd/util"
 	"github.com/canonical/lxd/shared"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/revert"
 )
 
@@ -35,6 +36,10 @@ func (d *gpuSRIOV) validateConfig(instConf instance.ConfigReader) error {
 		"productid",
 		"id",
 		"pci",
+	}
+
+	if features.IsEnabled(features.CapabilityPlacement) {
+		optionalFields = append(optionalFields, "required")
 	}
 
 	err := d.config.Validate(gpuValidationRules(requiredFields, optionalFields))

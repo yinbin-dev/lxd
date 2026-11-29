@@ -30,6 +30,7 @@ import (
 	"github.com/canonical/lxd/lxd/util"
 	"github.com/canonical/lxd/shared"
 	"github.com/canonical/lxd/shared/api"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/logger"
 	"github.com/canonical/lxd/shared/revert"
 )
@@ -105,6 +106,10 @@ func (d *nicOVN) validateConfig(instConf instance.ConfigReader) error {
 		"acceleration.parent",
 		"nested",
 		"vlan",
+	}
+
+	if features.IsEnabled(features.CapabilityPlacement) {
+		optionalFields = append(optionalFields, "required")
 	}
 
 	// The NIC's network may be a non-default project, so lookup project and get network's project name.

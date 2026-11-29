@@ -20,6 +20,7 @@ import (
 	"github.com/canonical/lxd/lxd/util"
 	"github.com/canonical/lxd/shared"
 	"github.com/canonical/lxd/shared/api"
+	"github.com/canonical/lxd/shared/features"
 )
 
 const gpuDRIDevPath = "/dev/dri"
@@ -50,6 +51,10 @@ func (d *gpuPhysical) validateConfig(instConf instance.ConfigReader) error {
 
 	if instConf.Type() == instancetype.Container || instConf.Type() == instancetype.Any {
 		optionalFields = append(optionalFields, "uid", "gid", "mode")
+	}
+
+	if features.IsEnabled(features.CapabilityPlacement) {
+		optionalFields = append(optionalFields, "required")
 	}
 
 	err := d.config.Validate(gpuValidationRules(nil, optionalFields))

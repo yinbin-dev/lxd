@@ -25,6 +25,7 @@ import (
 	"github.com/canonical/lxd/lxd/network"
 	"github.com/canonical/lxd/lxd/operations"
 	"github.com/canonical/lxd/lxd/placement"
+	"github.com/canonical/lxd/lxd/placement/inventory"
 	"github.com/canonical/lxd/lxd/project/limits"
 	"github.com/canonical/lxd/lxd/request"
 	"github.com/canonical/lxd/lxd/response"
@@ -33,6 +34,7 @@ import (
 	"github.com/canonical/lxd/shared"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/entity"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/ioprogress"
 	"github.com/canonical/lxd/shared/logger"
 	"github.com/canonical/lxd/shared/revert"
@@ -832,7 +834,7 @@ func updateClusterMember(s *state.State, gateway *cluster.Gateway, r *http.Reque
 	}
 
 	// Validate config before database transaction.
-	err = clusterValidateConfig(req.Config)
+	err = clusterValidateConfig(req.Config, memberInfo.Config)
 	if err != nil {
 		return response.BadRequest(err)
 	}
@@ -1011,8 +1013,9 @@ func validateClusterMemberRoles(currentRoles []string, requestedRoles []string) 
 	return normalizedRoles, nil
 }
 
-// clusterValidateConfig validates the configuration keys/values for cluster members.
-func clusterValidateConfig(config map[string]string) error {
+// clusterValidateConfig validates the configuration keys/values for cluster members. A key with the same value in
+// current stays valid, also when the feature preview that the key needs is off.
+func clusterValidateConfig(config map[string]string, current map[string]string) error {
 	clusterConfigKeys := map[string]func(value string) error{
 		// lxdmeta:generate(entities=cluster; group=cluster; key=scheduler.instance)
 		// Possible values are `all`, `manual`, and `group`. See
@@ -1022,6 +1025,52 @@ func clusterValidateConfig(config map[string]string) error {
 		//  defaultdesc: `all`
 		//  shortdesc: Controls how instances are scheduled to run on this member
 		"scheduler.instance": validate.Optional(validate.IsOneOf("all", "group", "manual")),
+	}
+
+	if features.IsEnabled(features.CapabilityPlacement) {
+		percentage := validate.Optional(validate.IsInRange(0, 100))
+
+		// lxdmeta:generate(entities=cluster; group=cluster; key=resources.cpu.exclude)
+		// A comma-separated list of CPU IDs that LXD does not use. Each ID is listed separately.
+		// ---
+		//  type: string
+		//  shortdesc: CPUs that LXD does not use on this member
+		clusterConfigKeys["resources.cpu.exclude"] = validate.Optional(validate.IsListOf(validate.IsUint32))
+
+		// lxdmeta:generate(entities=cluster; group=cluster; key=resources.cpu.dedicated)
+		// The target percentage of the CPUs that are not excluded or reserved, for the dedicated pool.
+		// ---
+		//  type: integer
+		//  defaultdesc: `50`
+		//  shortdesc: Target size of the dedicated CPU pool
+		clusterConfigKeys["resources.cpu.dedicated"] = percentage
+
+		// lxdmeta:generate(entities=cluster; group=cluster; key=resources.cpu.shared)
+		// The target percentage of the CPUs that are not excluded or reserved, for the shared pool.
+		// ---
+		//  type: integer
+		//  defaultdesc: `50`
+		//  shortdesc: Target size of the shared CPU pool
+		clusterConfigKeys["resources.cpu.shared"] = percentage
+
+		// lxdmeta:generate(entities=cluster; group=cluster; key=resources.cpu.dedicated.reserve)
+		// The percentage of the dedicated pool that LXD keeps for `limits.cpu.pool=dedicated` requests.
+		// ---
+		//  type: integer
+		//  defaultdesc: `50`
+		//  shortdesc: Part of the dedicated pool kept for dedicated requests
+		clusterConfigKeys["resources.cpu.dedicated.reserve"] = percentage
+
+		// lxdmeta:generate(entities=cluster; group=cluster; key=resources.cpu.shared.overcommit)
+		// The average number of assignments for each shared CPU, with a maximum of two decimal places.
+		// ---
+		//  type: string
+		//  defaultdesc: `1`
+		//  shortdesc: Overcommit of the shared CPU pool
+		clusterConfigKeys["resources.cpu.shared.overcommit"] = validate.Optional(func(value string) error {
+			_, err := inventory.ParseOvercommitPercentage(value)
+			return err
+		})
 	}
 
 	for k, v := range config {
@@ -1036,6 +1085,11 @@ func clusterValidateConfig(config map[string]string) error {
 			continue
 		}
 
+		currentValue, ok := current[k]
+		if ok && currentValue == v {
+			continue
+		}
+
 		validator, ok := clusterConfigKeys[k]
 		if !ok {
 			return fmt.Errorf("Invalid cluster configuration key %q", k)
@@ -1044,6 +1098,13 @@ func clusterValidateConfig(config map[string]string) error {
 		err := validator(v)
 		if err != nil {
 			return fmt.Errorf("Invalid cluster configuration key %q value", k)
+		}
+	}
+
+	if features.IsEnabled(features.CapabilityPlacement) {
+		_, err := inventory.ParseCPUPoolConfig(config)
+		if err != nil {
+			return err
 		}
 	}
 

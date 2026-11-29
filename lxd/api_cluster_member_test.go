@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/canonical/lxd/lxd/db"
+	"github.com/canonical/lxd/shared/features"
 )
 
 func TestCheckEvacuationQuorum(t *testing.T) {
@@ -192,4 +193,38 @@ func TestCheckEvacuationQuorum(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClusterValidateConfig(t *testing.T) {
+	current := map[string]string{
+		"resources.cpu.dedicated": "60",
+		"resources.cpu.shared":    "40",
+	}
+
+	// A stored key with the same value stays valid, also without the capability_placement preview.
+	err := clusterValidateConfig(map[string]string{
+		"resources.cpu.dedicated": "60",
+		"resources.cpu.shared":    "40",
+		"scheduler.instance":      "manual",
+	}, current)
+	assert.NoError(t, err)
+
+	// A changed key needs the preview.
+	err = clusterValidateConfig(map[string]string{
+		"resources.cpu.dedicated": "70",
+		"resources.cpu.shared":    "30",
+	}, current)
+	if features.IsEnabled(features.CapabilityPlacement) {
+		assert.NoError(t, err)
+	} else {
+		assert.Error(t, err)
+	}
+
+	// A changed key with an invalid value fails.
+	err = clusterValidateConfig(map[string]string{"scheduler.instance": "invalid"}, current)
+	assert.Error(t, err)
+
+	// An unknown key fails.
+	err = clusterValidateConfig(map[string]string{"invalid.key": "1"}, nil)
+	assert.Error(t, err)
 }

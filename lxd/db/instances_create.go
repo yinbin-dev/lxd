@@ -37,6 +37,21 @@ func (c *ClusterTx) CheckInstanceHandoff(ctx context.Context, id int) error {
 // DeleteInstanceIfNotHeld deletes the instance row with the given ID when no operation holds it, and reports
 // whether it deleted the row. The receiver of a create request uses it when it knows that the handoff did not occur.
 func (c *ClusterTx) DeleteInstanceIfNotHeld(ctx context.Context, id int) (bool, error) {
+	held, err := c.IsInstanceHeld(ctx, id)
+	if err != nil {
+		return false, err
+	}
+
+	if held {
+		return false, nil
+	}
+
+	// The capability claims of the instance go before its row.
+	err = cluster.ReleaseInstanceClaims(ctx, c.tx, int64(id))
+	if err != nil {
+		return false, err
+	}
+
 	q := `DELETE FROM instances WHERE instances.id = ? AND ` + instanceNotHeld
 
 	res, err := c.tx.ExecContext(ctx, q, id, cluster.EntityType(entity.TypeInstance))

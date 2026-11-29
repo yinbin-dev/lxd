@@ -919,11 +919,22 @@ SELECT storage_pools.name FROM storage_pools
 	return poolName, nil
 }
 
-// DeleteInstance removes the instance with the given name from the database.
+// DeleteInstance removes the instance with the given name from the database. It releases the capability claims of
+// an instance before it removes the row.
 func (c *ClusterTx) DeleteInstance(ctx context.Context, project, name string) error {
 	instance, snapshot, found := strings.Cut(name, shared.SnapshotDelimiter)
 	if found {
 		return cluster.DeleteInstanceSnapshot(ctx, c.tx, project, instance, snapshot)
+	}
+
+	id, err := cluster.GetInstanceID(ctx, c.tx, project, instance)
+	if err == nil {
+		err = cluster.ReleaseInstanceClaims(ctx, c.tx, id)
+		if err != nil {
+			return err
+		}
+	} else if !api.StatusErrorCheck(err, http.StatusNotFound) {
+		return err
 	}
 
 	return cluster.DeleteInstance(ctx, c.tx, project, instance)

@@ -1020,6 +1020,11 @@ func (c *ClusterTx) ClearNode(ctx context.Context, id int64) error {
 		return err
 	}
 
+	err = cluster.ReleaseNodeInstanceClaims(ctx, c.tx, id)
+	if err != nil {
+		return err
+	}
+
 	_, err = c.tx.Exec("DELETE FROM instances WHERE node_id=?", id)
 	if err != nil {
 		return err

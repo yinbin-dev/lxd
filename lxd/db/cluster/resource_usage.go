@@ -100,6 +100,13 @@ SELECT inv.id, ?, ?, ?
 	return nil
 }
 
+// ReleaseNodeInstanceClaims deletes the usage rows of each instance on member nodeID, and clears the holder of their
+// dedicated CPUs. The claims of the instances on other members are included.
+func ReleaseNodeInstanceClaims(ctx context.Context, tx *sql.Tx, nodeID int64) error {
+	instances := `instance_id IN (SELECT id FROM instances WHERE node_id = ?)`
+	return releaseClaims(ctx, tx, instances, []any{nodeID}, instances, []any{nodeID})
+}
+
 // ReleaseInstanceClaims deletes the usage rows of instanceID, and clears the holder of its dedicated CPUs.
 func ReleaseInstanceClaims(ctx context.Context, tx *sql.Tx, instanceID int64) error {
 	return releaseClaims(ctx, tx, `instance_id = ?`, []any{instanceID}, `instance_id = ?`, []any{instanceID})

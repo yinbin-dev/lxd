@@ -75,6 +75,8 @@ const (
 	// ResourcesCPUTopologyUnknown represents a member that reports no usable core topology. LXD then uses an SMT width
 	// of 1, and dedicated CPUs of different instances can share a physical core.
 	ResourcesCPUTopologyUnknown
+	// InstanceCapabilityClaimFailed represents an instance whose member cannot supply a required unit of its claim.
+	InstanceCapabilityClaimFailed
 )
 
 // TypeNames associates a warning code to its name.
@@ -111,6 +113,7 @@ var TypeNames = map[Type]string{
 	ResourcesCPUClassificationNotApplied:   "The CPU classification of the host and the member config is not in effect",
 	ResourcesCPUExcludeNotSiblingAligned:   "CPUs could not join the dedicated pool because their physical core is only partly available",
 	ResourcesCPUTopologyUnknown:            "The host reports no usable core topology",
+	InstanceCapabilityClaimFailed:          "The member cannot supply a required capability unit of the instance",
 }
 
 // Severity returns the severity of the warning type.
@@ -180,6 +183,8 @@ func (t Type) Severity() Severity {
 		return SeverityLow
 	case ResourcesCPUTopologyUnknown:
 		return SeverityModerate
+	case InstanceCapabilityClaimFailed:
+		return SeverityHigh
 	}
 
 	return SeverityLow

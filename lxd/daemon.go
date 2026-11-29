@@ -2103,6 +2103,11 @@ func (d *Daemon) init() (err error) {
 	// Some background tasks might do HTTP requests which are best done once the user agent is fully configured.
 	d.tasks.Start(d.shutdownCtx)
 
+	// Make the capability claims of the instances of this member agree with their run state.
+	if features.IsEnabled(features.CapabilityPlacement) && !d.os.MockMode {
+		reconcileLocalInstanceClaims(d.shutdownCtx, d.State(), instances)
+	}
+
 	// Restore instances
 	instancesStart(d.shutdownCtx, d.State(), instances)
 

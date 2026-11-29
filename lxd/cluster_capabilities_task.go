@@ -13,17 +13,29 @@ import (
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/lxd/db/warningtype"
 	"github.com/canonical/lxd/lxd/device/cdi"
+	"github.com/canonical/lxd/lxd/instance"
+	"github.com/canonical/lxd/lxd/instance/instancetype"
+	"github.com/canonical/lxd/lxd/instance/operationlock"
 	"github.com/canonical/lxd/lxd/metrics"
+	"github.com/canonical/lxd/lxd/placement"
 	"github.com/canonical/lxd/lxd/placement/inventory"
 	"github.com/canonical/lxd/lxd/resources"
 	"github.com/canonical/lxd/lxd/state"
 	"github.com/canonical/lxd/shared/api"
+	"github.com/canonical/lxd/shared/entity"
+	"github.com/canonical/lxd/shared/logger"
 )
 
-// inventorySources are the sources of the device inventory of the member.
-var inventorySources = []inventory.Source{
-	inventory.GPUSource{ListMIG: cdi.ListMIGDevices},
-	inventory.NICSource{},
+// inventorySources returns the sources of the device inventory of the member. storedMIG are the gpu_mig rows of the
+// member in the database.
+func inventorySources(storedMIG []dbCluster.InventoryRow) []inventory.Source {
+	return []inventory.Source{
+		inventory.GPUSource{
+			ListMIG:   cdi.ListMIGDevices,
+			StoredMIG: storedMIG,
+		},
+		inventory.NICSource{},
+	}
 }
 
 // devicesWithoutNUMANode returns the number of GPUs and of network cards for which the kernel reports no NUMA node,
@@ -123,7 +135,17 @@ func discoverDeviceInventory(ctx context.Context, s *state.State, numaNodes int)
 
 // writeDeviceInventory writes the GPU and NIC inventory of host for the local member.
 func writeDeviceInventory(ctx context.Context, s *state.State, host inventory.Host) error {
-	rows, err := inventory.Rows(host, inventorySources)
+	var storedMIG []dbCluster.InventoryRow
+	err := s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+		var err error
+		storedMIG, err = dbCluster.GetNodeResourceInventory(ctx, tx.Tx(), tx.GetNodeID(), dbCluster.ResourceTypeGPUMIG)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	rows, err := inventory.Rows(host, inventorySources(storedMIG))
 	if err != nil {
 		return err
 	}
@@ -366,4 +388,79 @@ func pinDaemon(cpus []int64) error {
 	}
 
 	return errors.New("Failed pinning the threads of the daemon: each pass found a new thread")
+}
+
+// reconcileLocalInstanceClaims makes the claims of the instances of this member agree with their run state, at daemon
+// startup. A running instance gets the claims of its config. An instance that LXD starts again keeps its claims until
+// its start, and each other instance releases them. It also releases the claims that an instance holds on other
+// members, which a move that did not finish leaves. When the member cannot supply a required unit to a running
+// instance, LXD records a warning for the instance and keeps it.
+func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances []instance.Instance) {
+	evacuated := s.DB.Cluster.LocalNodeIsEvacuated()
+
+	for _, inst := range instances {
+		// A start, a stop, or a different change of the instance manages its own claims.
+		if inst.IsSnapshot() || operationlock.Get(inst.Project().Name, inst.Name()) != nil {
+			continue
+		}
+
+		running := inst.IsRunning()
+		dueToStart := !evacuated && instanceShouldAutoStart(inst)
+
+		var requirement *placement.CapabilityRequirement
+		if running {
+			var err error
+			requirement, err = placement.DeriveCapabilityRequirement(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices())
+			if err != nil {
+				logger.Warn("Failed deriving the capability requirement", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
+				continue
+			}
+		}
+
+		err := s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+			err := dbCluster.ReleaseInstanceClaimsOffNode(ctx, tx.Tx(), int64(inst.ID()), tx.GetNodeID())
+			if err != nil {
+				return err
+			}
+
+			if !running {
+				if dueToStart {
+					return nil
+				}
+
+				return dbCluster.ReleaseInstanceClaims(ctx, tx.Tx(), int64(inst.ID()))
+			}
+
+			member, err := tx.GetNodeByID(ctx, tx.GetNodeID())
+			if err != nil {
+				return err
+			}
+
+			changes, err := placement.ReconcileClaims(ctx, tx, placement.ReconcileTarget{
+				Member:      member,
+				InstanceID:  int64(inst.ID()),
+				Requirement: requirement,
+				LocalConfig: inst.LocalConfig(),
+				RunningVM:   inst.Type() == instancetype.VM,
+				Running:     true,
+			})
+			if err != nil {
+				return err
+			}
+
+			if len(changes) == 0 {
+				return nil
+			}
+
+			return tx.UpdateInstanceConfig(inst.ID(), changes)
+		})
+		if err == nil {
+			continue
+		}
+
+		logger.Warn("Failed reconciling the capability claims of an instance", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
+		_ = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+			return tx.UpsertWarningLocalNode(ctx, inst.Project().Name, entity.TypeInstance, inst.ID(), warningtype.InstanceCapabilityClaimFailed, err.Error())
+		})
+	}
 }

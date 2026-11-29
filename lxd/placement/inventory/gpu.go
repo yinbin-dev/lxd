@@ -7,6 +7,7 @@ import (
 
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/lxd/device/cdi"
+	"github.com/canonical/lxd/shared/logger"
 )
 
 // nvidiaVendorID is the PCI vendor ID of the GPUs that can have MIG mode.
@@ -60,10 +61,14 @@ func GPUCards(attributes string) ([]string, error) {
 type GPUSource struct {
 	// ListMIG lists the MIG devices of a GPU.
 	ListMIG MIGLister
+
+	// StoredMIG are the gpu_mig rows of the member in the database.
+	StoredMIG []dbCluster.InventoryRow
 }
 
 // Rows returns the GPU inventory rows of host. Each GPU gets exactly one resource type: gpu_mig in MIG mode,
-// gpu_sriov with VFs enabled, or gpu_physical.
+// gpu_sriov with VFs enabled, or gpu_physical. A GPU whose MIG devices ListMIG cannot list keeps its StoredMIG rows. A
+// GPU without such rows then gets gpu_sriov or gpu_physical.
 func (g GPUSource) Rows(host Host) ([]dbCluster.InventoryRow, error) {
 	if host.GPU == nil {
 		return nil, nil
@@ -85,10 +90,15 @@ func (g GPUSource) Rows(host Host) ([]dbCluster.InventoryRow, error) {
 			enabled, devices, err := g.ListMIG(card.PCIAddress)
 			if err != nil {
 				// One GPU that the driver cannot read does not stop the inventory of the other devices.
-				continue
+				logger.Warn("Failed listing the MIG devices of a GPU", logger.Ctx{"pci": card.PCIAddress, "err": err})
+				stored := g.storedMIGRows(card.PCIAddress)
+				if len(stored) > 0 {
+					rows = append(rows, stored...)
+					continue
+				}
 			}
 
-			if enabled {
+			if err == nil && enabled {
 				attributes, err := json.Marshal(gpuAttributes{Vendor: card.VendorID, Product: card.ProductID})
 				if err != nil {
 					return nil, err
@@ -150,4 +160,16 @@ func (g GPUSource) Rows(host Host) ([]dbCluster.InventoryRow, error) {
 	}
 
 	return rows, nil
+}
+
+// storedMIGRows returns the StoredMIG rows of the GPU at pciAddress.
+func (g GPUSource) storedMIGRows(pciAddress string) []dbCluster.InventoryRow {
+	var rows []dbCluster.InventoryRow
+	for _, row := range g.StoredMIG {
+		if row.ResourceType == dbCluster.ResourceTypeGPUMIG && row.PCIAddress == pciAddress {
+			rows = append(rows, row)
+		}
+	}
+
+	return rows
 }

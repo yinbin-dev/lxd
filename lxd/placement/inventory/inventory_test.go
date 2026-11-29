@@ -77,12 +77,35 @@ func TestGPUSourceMIGError(t *testing.T) {
 
 	listMIG := func(string) (bool, []cdi.MIGDevice, error) { return false, nil, errors.New("NVML failure") }
 
-	// The GPU that the driver cannot read is left out. The GPU that is bound to vfio-pci is a whole GPU.
+	// Without stored MIG rows, the GPU that the driver cannot read and the GPU that is bound to vfio-pci are whole GPUs.
 	rows, err := GPUSource{ListMIG: listMIG}.Rows(Host{GPU: gpus})
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, dbCluster.ResourceTypeGPUPhysical, rows[0].ResourceType)
-	assert.Equal(t, int64(1), rows[0].Capacity)
+	assert.Equal(t, int64(2), rows[0].Capacity)
+
+	// The GPU that the driver cannot read keeps its stored MIG rows.
+	stored := []dbCluster.InventoryRow{
+		{
+			ResourceType: dbCluster.ResourceTypeGPUMIG,
+			GroupKey:     "MIG-a",
+			PCIAddress:   "0000:01:00.0",
+			Capacity:     1,
+		},
+		{
+			ResourceType: dbCluster.ResourceTypeGPUMIG,
+			GroupKey:     "MIG-b",
+			PCIAddress:   "0000:03:00.0",
+			Capacity:     1,
+		},
+	}
+
+	rows, err = GPUSource{ListMIG: listMIG, StoredMIG: stored}.Rows(Host{GPU: gpus})
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, stored[0], rows[0])
+	assert.Equal(t, dbCluster.ResourceTypeGPUPhysical, rows[1].ResourceType)
+	assert.Equal(t, int64(1), rows[1].Capacity)
 }
 
 func TestRowsWithoutResources(t *testing.T) {

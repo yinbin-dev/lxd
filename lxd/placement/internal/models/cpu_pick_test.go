@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 )
 
 // slot returns a CPU with its core, L2 domain, and L3 domain.
@@ -131,4 +133,93 @@ func TestPickCPUsLeastLoad(t *testing.T) {
 
 	// Without leastLoad, the two domains are equal, and the lower key comes first.
 	assert.Equal(t, []int64{0, 1}, PickCPUs(slots, 2, false))
+}
+
+func TestPickDedicatedKeeping(t *testing.T) {
+	// One node with SMT width 2. L3 domain 0 has CPUs 0-7, and L3 domain 8 has CPUs 8-15. Each core is one L2 domain.
+	freeCPUs := func(cpus ...int64) []dbCluster.FreeCPU {
+		out := make([]dbCluster.FreeCPU, 0, len(cpus))
+		for _, cpu := range cpus {
+			out = append(out, dbCluster.FreeCPU{
+				CPU:         cpu,
+				Core:        cpu - cpu%2,
+				L2Domain:    cpu - cpu%2,
+				CacheDomain: cpu - cpu%8,
+			})
+		}
+
+		return out
+	}
+
+	between := func(first int64, last int64) []int64 {
+		var out []int64
+		for cpu := first; cpu <= last; cpu++ {
+			out = append(out, cpu)
+		}
+
+		return out
+	}
+
+	tests := []struct {
+		name  string
+		free  []int64
+		held  []int64
+		count int64
+		want  []int64
+	}{
+		{
+			name:  "an increase keeps the held CPUs and adds in their L3 domain",
+			free:  between(0, 13),
+			held:  between(0, 3),
+			count: 6,
+			want:  between(0, 5),
+		},
+		{
+			name:  "a decrease keeps whole held cores",
+			free:  between(0, 13),
+			held:  between(0, 5),
+			count: 2,
+			want:  []int64{0, 1},
+		},
+		{
+			name:  "a decrease keeps whole cores before single CPUs",
+			free:  between(0, 13),
+			held:  []int64{1, 2, 3},
+			count: 2,
+			want:  []int64{2, 3},
+		},
+		{
+			name:  "a decrease keeps the L3 domain with the most held CPUs",
+			free:  between(0, 15),
+			held:  []int64{8, 9, 0, 1, 2, 3},
+			count: 4,
+			want:  between(0, 3),
+		},
+		{
+			name:  "an increase past the held L3 domain fills it, then takes the rest from a different domain",
+			free:  append(between(0, 5), between(8, 15)...),
+			held:  between(0, 3),
+			count: 10,
+			want:  append(between(0, 5), between(8, 11)...),
+		},
+		{
+			name:  "an increase in a full held L3 domain takes the rest from a different domain",
+			free:  append(between(0, 3), between(8, 15)...),
+			held:  between(0, 3),
+			count: 6,
+			want:  append(between(0, 3), 8, 9),
+		},
+		{
+			name:  "no held CPUs gives the result of PickCPUs",
+			free:  between(0, 13),
+			count: 4,
+			want:  between(8, 11),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, pickDedicatedKeeping(freeCPUs(test.free...), 0, test.count, test.held))
+		})
+	}
 }

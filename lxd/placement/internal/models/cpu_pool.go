@@ -14,8 +14,11 @@ type CPUPool interface {
 	// Free returns the CPUs of the pool that node can still give out.
 	Free(capacity dbCluster.MemberCapacity, node int64) int64
 
-	// Take adds count CPUs of the pool on node to plan.
-	Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity, node int64, count int64)
+	// Held returns the CPUs of the pool in held on node.
+	Held(held HeldCPUs, capacity dbCluster.MemberCapacity, node int64) int64
+
+	// Take adds count CPUs of the pool on node to plan, the CPUs in held first.
+	Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity, node int64, count int64, held HeldCPUs)
 }
 
 // CPUPools returns the dedicated pool and the shared pool.
@@ -69,13 +72,26 @@ func (*dedicatedPool) Free(capacity dbCluster.MemberCapacity, node int64) int64 
 	return free
 }
 
-// Take adds count free dedicated CPUs of node to plan, from as few domains as possible at each cache level.
-func (p *dedicatedPool) Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity, node int64, count int64) {
+// Held returns the dedicated CPUs in held on node.
+func (*dedicatedPool) Held(held HeldCPUs, capacity dbCluster.MemberCapacity, node int64) int64 {
+	var count int64
+	for _, cpu := range held.Dedicated {
+		if capacity.CPUNode[cpu] == node {
+			count++
+		}
+	}
+
+	return count
+}
+
+// Take adds count free dedicated CPUs of node to plan, from as few domains as possible at each cache level, the held
+// CPUs first.
+func (p *dedicatedPool) Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity, node int64, count int64, held HeldCPUs) {
 	if p.free == nil {
 		p.free = slices.Clone(capacity.DedicatedFree)
 	}
 
-	cpus := PickCPUs(dedicatedSlots(p.free, node), int(count), false)
+	cpus := pickDedicatedKeeping(p.free, node, count, held.Dedicated)
 	p.free = slices.DeleteFunc(p.free, func(cpu dbCluster.FreeCPU) bool { return slices.Contains(cpus, cpu.CPU) })
 	plan.DedicatedCPUs = append(plan.DedicatedCPUs, cpus...)
 }
@@ -99,8 +115,13 @@ func (sharedPool) Free(capacity dbCluster.MemberCapacity, node int64) int64 {
 	return 0
 }
 
+// Held returns the shared capacity in held on node.
+func (sharedPool) Held(held HeldCPUs, _ dbCluster.MemberCapacity, node int64) int64 {
+	return held.Shared[node]
+}
+
 // Take adds count of the shared capacity of node to plan.
-func (sharedPool) Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity, node int64, count int64) {
+func (sharedPool) Take(plan *ClaimPlan, capacity dbCluster.MemberCapacity, node int64, count int64, _ HeldCPUs) {
 	plan.Units = append(plan.Units, PlannedUnit{
 		InventoryID:  sharedInventoryID(capacity, node),
 		ResourceType: dbCluster.ResourceTypeCPUShared,

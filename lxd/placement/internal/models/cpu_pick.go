@@ -172,3 +172,51 @@ func dedicatedSlots(free []dbCluster.FreeCPU, node int64) []CPUSlot {
 
 	return slots
 }
+
+// pickDedicatedKeeping returns count free dedicated CPUs of node from free. It keeps the free CPUs of held first, with
+// PickCPUs. The rest comes from the L3 domains of the kept CPUs first, then from the other free CPUs of the node.
+func pickDedicatedKeeping(free []dbCluster.FreeCPU, node int64, count int64, held []int64) []int64 {
+	slots := dedicatedSlots(free, node)
+	var heldSlots []CPUSlot
+	for _, slot := range slots {
+		if slices.Contains(held, slot.CPU) {
+			heldSlots = append(heldSlots, slot)
+		}
+	}
+
+	kept := PickCPUs(heldSlots, min(int(count), len(heldSlots)), false)
+	rest := int(count) - len(kept)
+	if rest <= 0 {
+		return kept
+	}
+
+	keptDomains := map[int64]bool{}
+	for _, slot := range slots {
+		if slices.Contains(kept, slot.CPU) {
+			keptDomains[slot.L3Domain] = true
+		}
+	}
+
+	var near []CPUSlot
+	var far []CPUSlot
+	for _, slot := range slots {
+		switch {
+		case slices.Contains(kept, slot.CPU):
+		case keptDomains[slot.L3Domain]:
+			near = append(near, slot)
+		default:
+			far = append(far, slot)
+		}
+	}
+
+	if len(near) >= rest {
+		return append(kept, PickCPUs(near, rest, false)...)
+	}
+
+	out := kept
+	for _, slot := range near {
+		out = append(out, slot.CPU)
+	}
+
+	return append(out, PickCPUs(far, rest-len(near), false)...)
+}

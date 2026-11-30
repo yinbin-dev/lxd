@@ -54,15 +54,25 @@ func TestCPUPoolFree(t *testing.T) {
 	assert.Equal(t, int64(0), PoolNamed(CPUPoolShared).Free(capacity, 2))
 }
 
+func TestCPUPoolHeld(t *testing.T) {
+	capacity := poolCapacity()
+	held := HeldCPUs{Dedicated: []int64{0, 1, 4}, Shared: map[int64]int64{1: 2}}
+	assert.Equal(t, int64(2), PoolNamed(CPUPoolDedicated).Held(held, capacity, 0))
+	assert.Equal(t, int64(1), PoolNamed(CPUPoolDedicated).Held(held, capacity, 1))
+	assert.Equal(t, int64(0), PoolNamed(CPUPoolShared).Held(held, capacity, 0))
+	assert.Equal(t, int64(2), PoolNamed(CPUPoolShared).Held(held, capacity, 1))
+}
+
 func TestCPUPoolTake(t *testing.T) {
 	capacity := poolCapacity()
 
-	// The dedicated pool does not give a CPU of the plan two times.
+	// The dedicated pool takes the held CPU first, and does not give a CPU of the plan two times.
 	plan := &ClaimPlan{}
 	dedicated := PoolNamed(CPUPoolDedicated)
-	dedicated.Take(plan, capacity, 0, 2)
-	dedicated.Take(plan, capacity, 1, 1)
+	dedicated.Take(plan, capacity, 0, 2, HeldCPUs{Dedicated: []int64{3}})
+	dedicated.Take(plan, capacity, 1, 1, HeldCPUs{})
 	assert.Len(t, plan.DedicatedCPUs, 3)
+	assert.Contains(t, plan.DedicatedCPUs, int64(3))
 	onNode1 := 0
 	for _, cpu := range plan.DedicatedCPUs {
 		if capacity.CPUNode[cpu] == 1 {
@@ -75,7 +85,7 @@ func TestCPUPoolTake(t *testing.T) {
 
 	// The shared pool takes a quantity of the cpu_shared row of the node.
 	plan = &ClaimPlan{}
-	PoolNamed(CPUPoolShared).Take(plan, capacity, 1, 2)
+	PoolNamed(CPUPoolShared).Take(plan, capacity, 1, 2, HeldCPUs{})
 	assert.Equal(t, []PlannedUnit{{InventoryID: 11, ResourceType: dbCluster.ResourceTypeCPUShared, NUMANode: 1, Quantity: 2}}, plan.Units)
 	assert.Empty(t, plan.DedicatedCPUs)
 }

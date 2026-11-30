@@ -149,9 +149,15 @@ func TestFilterByCapabilitiesDedicatedReserve(t *testing.T) {
 		capacity, err := dbCluster.GetMemberCapacity(ctx, tx.Tx(), infos[0].ID)
 		require.NoError(t, err)
 
-		assert.True(t, dedicatedAboveReserve(capacity, 8, 50))
-		assert.False(t, dedicatedAboveReserve(capacity, 9, 50))
-		assert.True(t, dedicatedAboveReserve(capacity, 16, 0))
+		assert.True(t, dedicatedAboveReserve(capacity, models.CapabilityRequirement{CPUCount: 8}, 50))
+		assert.False(t, dedicatedAboveReserve(capacity, models.CapabilityRequirement{CPUCount: 9}, 50))
+		assert.True(t, dedicatedAboveReserve(capacity, models.CapabilityRequirement{CPUCount: 16}, 0))
+
+		// The held CPUs count as the own CPUs of the instance. A claim that adds no CPU keeps the reserve.
+		held := models.CapabilityRequirement{CPUCount: 9, Held: models.HeldCPUs{Dedicated: []int64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}}}
+		assert.True(t, dedicatedAboveReserve(capacity, held, 50))
+		held.CPUCount = 11
+		assert.False(t, dedicatedAboveReserve(capacity, held, 50))
 		return nil
 	})
 	require.NoError(t, err)

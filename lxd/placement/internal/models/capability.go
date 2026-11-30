@@ -78,6 +78,17 @@ type CapabilityRequirement struct {
 
 	// CPUSet is limits.cpu when it is a cpuset, and nil if not.
 	CPUSet []int64
+
+	// Held is the CPUs that the instance holds on the member. A plan of the CPU claim keeps them first, and a plan
+	// without CPUs puts the devices near them.
+	Held HeldCPUs
+}
+
+// HeldCPUs are the CPUs of the claim of an instance on its member before a change of the claim.
+type HeldCPUs struct {
+	Dedicated []int64         // The dedicated CPUs.
+	Shared    map[int64]int64 // The shared capacity on each NUMA node.
+	N         *int64          // The NUMA node of the accelerator of the claim, or nil.
 }
 
 // RequiredGroups returns the required devices in groups of devices that match the same units.

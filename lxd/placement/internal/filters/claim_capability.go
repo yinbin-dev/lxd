@@ -196,7 +196,7 @@ func ClaimCapability(ctx context.Context, tx *db.ClusterTx, args *models.Placeme
 
 			for _, rung := range rungs {
 				if rung.Pool == models.CPUPoolDedicated && requirement.CPUPool == models.CPUPoolPreferDedicated &&
-					!dedicatedAboveReserve(capacity, requirement.CPUCount, dedicatedReserve(candidate)) {
+					!dedicatedAboveReserve(capacity, requirement, dedicatedReserve(candidate)) {
 					continue
 				}
 

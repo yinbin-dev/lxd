@@ -205,11 +205,16 @@ func allowedNodes(requirement models.CapabilityRequirement, capacity dbCluster.M
 	return nodes
 }
 
-// dedicatedAboveReserve reports whether the member keeps its dedicated reserve after a claim of count CPUs. The
+// dedicatedAboveReserve reports whether the member keeps its dedicated reserve after the CPU claim of requirement. The
+// dedicated CPUs that the instance holds count as its own. Thus, a claim that adds no CPU keeps the reserve. The
 // comparison is in whole numbers: (free - count) × 100 >= reserve × total.
-func dedicatedAboveReserve(capacity dbCluster.MemberCapacity, count int64, reserve int64) bool {
+func dedicatedAboveReserve(capacity dbCluster.MemberCapacity, requirement models.CapabilityRequirement, reserve int64) bool {
+	if requirement.CPUCount <= int64(len(requirement.Held.Dedicated)) {
+		return true
+	}
+
 	free := int64(len(capacity.DedicatedFree))
-	return (free-count)*100 >= reserve*capacity.DedicatedTotal
+	return (free-requirement.CPUCount)*100 >= reserve*capacity.DedicatedTotal
 }
 
 // namedCPUsAvailable reports whether the member can give out each CPU of an explicit cpuset: a free dedicated CPU,
@@ -270,7 +275,7 @@ func cpuEligible(requirement models.CapabilityRequirement, capacity dbCluster.Me
 	case models.CPUPoolDedicated:
 		return fits(models.CPUPoolDedicated)
 	case models.CPUPoolPreferDedicated:
-		return (fits(models.CPUPoolDedicated) && dedicatedAboveReserve(capacity, requirement.CPUCount, reserve)) || fits(models.CPUPoolShared)
+		return (fits(models.CPUPoolDedicated) && dedicatedAboveReserve(capacity, requirement, reserve)) || fits(models.CPUPoolShared)
 	default:
 		return fits(models.CPUPoolShared)
 	}

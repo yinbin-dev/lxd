@@ -261,3 +261,100 @@ func TestClaimRungs(t *testing.T) {
 	assert.Equal(t, models.ClaimRung{Pool: models.CPUPoolDedicated, FitsOnOneNode: true, GPUs: false}, rungs[1])
 	assert.Equal(t, models.ClaimRung{Pool: models.CPUPoolShared, FitsOnOneNode: false, GPUs: false}, rungs[7])
 }
+
+func TestClaimCapabilityKeepsHeldDedicatedCPUs(t *testing.T) {
+	// Node 0 has CPUs 0-15 in domains 0 and 8. Without held CPUs, a claim of 6 takes domain 0.
+	members := []testMember{{name: "m1", dedicated: []int{8}, shared: []int{0}}}
+
+	requirement := models.CapabilityRequirement{CPUPool: models.CPUPoolDedicated, CPUCount: 6}
+	assert.Equal(t, []int64{0, 1, 2, 3, 4, 5}, claim(t, members, requirement, 0, nil).DedicatedCPUs)
+
+	requirement.Held = models.HeldCPUs{Dedicated: []int64{8, 9, 10, 11}}
+	assert.Equal(t, []int64{8, 9, 10, 11, 12, 13}, claim(t, members, requirement, 0, nil).DedicatedCPUs)
+}
+
+func TestClaimCapabilityPreferDedicatedDecreaseKeepsHeldCPUs(t *testing.T) {
+	// Node 0 has 16 dedicated CPUs, all free. With the default reserve of 50%, a prefer_dedicated claim of 9 gets shared
+	// CPUs.
+	members := []testMember{{name: "m1", dedicated: []int{8}, shared: []int{16}}}
+
+	requirement := models.CapabilityRequirement{CPUPool: models.CPUPoolPreferDedicated, CPUCount: 9}
+	assert.Equal(t, models.CPUPoolShared, claim(t, members, requirement, 0, nil).Rung.Pool)
+
+	// The instance holds 10 dedicated CPUs. A decrease to 9 adds no CPU, so the claim keeps 9 of its CPUs.
+	requirement.Held = models.HeldCPUs{Dedicated: []int64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}}
+	plan := claim(t, members, requirement, 0, nil)
+	assert.Equal(t, models.CPUPoolDedicated, plan.Rung.Pool)
+	assert.Len(t, plan.DedicatedCPUs, 9)
+	assert.Subset(t, requirement.Held.Dedicated, plan.DedicatedCPUs)
+}
+
+func TestClaimCapabilityHeldNodeTooSmall(t *testing.T) {
+	// Node 0 has CPUs 0-7, and node 1 has CPUs 8-23. Without held CPUs, a claim of 10 fits on node 1.
+	members := []testMember{{name: "m1", dedicated: []int{4, 8}, shared: []int{0, 0}}}
+
+	requirement := models.CapabilityRequirement{CPUPool: models.CPUPoolDedicated, CPUCount: 10}
+	plan := claim(t, members, requirement, 0, nil)
+	assert.True(t, plan.Rung.FitsOnOneNode)
+	assert.Equal(t, []int64{8, 9, 10, 11, 12, 13, 14, 15, 16, 17}, plan.DedicatedCPUs)
+
+	// The instance holds 0-3 on node 0. The claim keeps them, fills node 0, and takes the other 2 CPUs on node 1.
+	requirement.Held = models.HeldCPUs{Dedicated: []int64{0, 1, 2, 3}}
+	plan = claim(t, members, requirement, 0, nil)
+	assert.False(t, plan.Rung.FitsOnOneNode)
+	assert.Equal(t, []int64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, plan.DedicatedCPUs)
+}
+
+func TestClaimCapabilityKeepsHeldSharedCPUs(t *testing.T) {
+	members := []testMember{{name: "m1", dedicated: []int{0, 0}, shared: []int{16, 16}}}
+	quantities := func(plan *models.ClaimPlan) map[int64]int64 {
+		out := map[int64]int64{}
+		for _, unit := range plan.Units {
+			out[unit.NUMANode] += unit.Quantity
+		}
+
+		return out
+	}
+
+	node1 := int64(1)
+	tests := []struct {
+		name  string
+		count int64
+		held  models.HeldCPUs
+		want  map[int64]int64
+	}{
+		{name: "No held CPUs fit on one node", count: 14, want: map[int64]int64{0: 14}},
+		{name: "An increase adds on the node with the most held CPUs", count: 14, held: models.HeldCPUs{Shared: map[int64]int64{0: 8, 1: 4}}, want: map[int64]int64{0: 10, 1: 4}},
+		{name: "An increase adds on the node of the accelerator first", count: 14, held: models.HeldCPUs{Shared: map[int64]int64{0: 8, 1: 4}, N: &node1}, want: map[int64]int64{0: 8, 1: 6}},
+		{name: "A decrease keeps the node of the accelerator first", count: 6, held: models.HeldCPUs{Shared: map[int64]int64{0: 8, 1: 4}, N: &node1}, want: map[int64]int64{0: 2, 1: 4}},
+		{name: "A decrease on one held node stays on it", count: 2, held: models.HeldCPUs{Shared: map[int64]int64{1: 6}}, want: map[int64]int64{1: 2}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requirement := models.CapabilityRequirement{CPUPool: models.CPUPoolShared, CPUCount: tt.count, Held: tt.held}
+			assert.Equal(t, tt.want, quantities(claim(t, members, requirement, 0, nil)))
+		})
+	}
+}
+
+func TestClaimCapabilityHeldNodesOfOtherPool(t *testing.T) {
+	// Node 0 has 8 shared CPUs. Node 1 has 4 dedicated CPUs (8-11) and 8 shared CPUs. A prefer_dedicated claim of 6
+	// gets shared CPUs, because 4 dedicated CPUs are too few.
+	members := []testMember{{name: "m1", dedicated: []int{0, 2}, shared: []int{8, 8}}}
+	quantities := func(plan *models.ClaimPlan) map[int64]int64 {
+		out := map[int64]int64{}
+		for _, unit := range plan.Units {
+			out[unit.NUMANode] += unit.Quantity
+		}
+
+		return out
+	}
+
+	requirement := models.CapabilityRequirement{CPUPool: models.CPUPoolPreferDedicated, CPUCount: 6}
+	assert.Equal(t, map[int64]int64{0: 6}, quantities(claim(t, members, requirement, 0, nil)))
+
+	// The instance holds dedicated CPUs 8 and 9 on node 1. The shared claim stays on node 1.
+	requirement.Held = models.HeldCPUs{Dedicated: []int64{8, 9}}
+	assert.Equal(t, map[int64]int64{1: 6}, quantities(claim(t, members, requirement, 0, nil)))
+}

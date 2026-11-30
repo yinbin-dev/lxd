@@ -77,6 +77,63 @@ func (p planner) nodeOrder() []int64 {
 	return nodes
 }
 
+// heldOn returns the CPUs that the instance holds on node, in the two pools.
+func (p planner) heldOn(node int64) int64 {
+	var count int64
+	for _, pool := range models.CPUPools() {
+		count += pool.Held(p.requirement.Held, p.capacity, node)
+	}
+
+	return count
+}
+
+// keptOn returns the CPUs of the instance on node that the plan does not take from pool: the CPUs of an explicit
+// cpuset, or the held CPUs when the plan has no pool.
+func (p planner) keptOn(pool models.CPUPool, node int64) int64 {
+	if len(p.requirement.CPUSet) > 0 {
+		var count int64
+		for _, cpu := range p.requirement.CPUSet {
+			if p.capacity.CPUNode[cpu] == node {
+				count++
+			}
+		}
+
+		return count
+	}
+
+	if pool != nil {
+		return 0
+	}
+
+	return p.heldOn(node)
+}
+
+// heldNodeOrder returns the allowed nodes on which the instance holds CPUs of either pool: the node of the
+// accelerator of the claim first, then the nodes with the most held CPUs. A tie goes to the lower node.
+func (p planner) heldNodeOrder() []int64 {
+	var nodes []int64
+	for _, node := range p.allowed {
+		if p.heldOn(node) > 0 {
+			nodes = append(nodes, node)
+		}
+	}
+
+	held := p.requirement.Held
+	slices.SortFunc(nodes, func(a int64, b int64) int {
+		if held.N != nil && (a == *held.N) != (b == *held.N) {
+			if a == *held.N {
+				return -1
+			}
+
+			return 1
+		}
+
+		return cmp.Or(cmp.Compare(p.heldOn(b), p.heldOn(a)), cmp.Compare(a, b))
+	})
+
+	return nodes
+}
+
 // unitSelection is the state of the device selection of one plan.
 type unitSelection struct {
 	free  map[int64]int64 // The free units of each inventory row that the plan did not take.
@@ -242,14 +299,29 @@ func (p planner) oneNodeCandidates(rung models.ClaimRung) []int64 {
 			nodes[row.NUMANode] = true
 		}
 
+		// The nodes with the most CPUs that the instance keeps come first, then the nodes with the least load.
 		out := slices.Sorted(maps.Keys(nodes))
-		slices.SortStableFunc(out, func(a int64, b int64) int { return cmp.Compare(p.capacity.NodeLoad[a], p.capacity.NodeLoad[b]) })
+		slices.SortStableFunc(out, func(a int64, b int64) int {
+			return cmp.Or(cmp.Compare(p.keptOn(nil, b), p.keptOn(nil, a)), cmp.Compare(p.capacity.NodeLoad[a], p.capacity.NodeLoad[b]))
+		})
+
 		return out
+	}
+
+	// The held CPUs stay: only the one node that holds all of them can hold the claim alone.
+	nodes := p.nodeOrder()
+	held := p.heldNodeOrder()
+	if len(held) > 1 {
+		return nil
+	}
+
+	if len(held) == 1 {
+		nodes = held
 	}
 
 	pool := models.PoolNamed(rung.Pool)
 	var out []int64
-	for _, node := range p.nodeOrder() {
+	for _, node := range nodes {
 		if pool != nil && pool.Free(p.capacity, node) >= p.requirement.CPUCount {
 			out = append(out, node)
 		}
@@ -263,7 +335,7 @@ func (p planner) planOn(rung models.ClaimRung, node *int64) *models.ClaimPlan {
 	required, preferred := p.devicesOfRung()
 	selection := p.newUnitSelection()
 	pool := models.PoolNamed(rung.Pool)
-	score := func(n int64) int64 { return p.cpuSupply(pool, n) }
+	score := func(n int64) int64 { return p.cpuSupply(pool, n) + p.keptOn(pool, n) }
 
 	plan := &models.ClaimPlan{Member: p.member, Rung: rung, Unmet: map[string]models.UnmetPreference{}}
 
@@ -386,7 +458,7 @@ func (p planner) preferNode(node *int64, score func(int64) int64) func(int64) in
 	anchor := *node
 	return func(n int64) int64 {
 		if n == anchor {
-			return p.requirement.CPUCount + 1
+			return math.MaxInt64
 		}
 
 		return score(n)
@@ -394,7 +466,8 @@ func (p planner) preferNode(node *int64, score func(int64) int64) func(int64) in
 }
 
 // planCPUs adds the CPUs of the rung to plan. A plan on one node takes all CPUs from node. A plan without a node
-// fills the node of the accelerator first, then the other allowed nodes with the least load first.
+// keeps the held CPUs first, then fills the held nodes, the node of the accelerator, and the other allowed nodes
+// with the least load first.
 func (p planner) planCPUs(plan *models.ClaimPlan, rung models.ClaimRung, node *int64) bool {
 	if len(p.requirement.CPUSet) > 0 {
 		return p.planNamedCPUs(plan)
@@ -409,7 +482,8 @@ func (p planner) planCPUs(plan *models.ClaimPlan, rung models.ClaimRung, node *i
 	if node != nil {
 		order = append(order, *node)
 	} else {
-		if plan.N != nil && slices.Contains(p.allowed, *plan.N) {
+		order = p.heldNodeOrder()
+		if plan.N != nil && slices.Contains(p.allowed, *plan.N) && !slices.Contains(order, *plan.N) {
 			order = append(order, *plan.N)
 		}
 
@@ -420,22 +494,33 @@ func (p planner) planCPUs(plan *models.ClaimPlan, rung models.ClaimRung, node *i
 		}
 	}
 
+	// The held CPUs on each node of the order come first, then the other free CPUs in the order.
 	want := p.requirement.CPUCount
-	for _, n := range order {
-		if want == 0 {
-			break
+	takes := map[int64]int64{}
+	for _, n := range p.heldNodeOrder() {
+		if slices.Contains(order, n) {
+			takes[n] = min(want, pool.Held(p.requirement.Held, p.capacity, n), pool.Free(p.capacity, n))
+			want -= takes[n]
 		}
-
-		take := min(want, pool.Free(p.capacity, n))
-		if take == 0 {
-			continue
-		}
-
-		want -= take
-		pool.Take(plan, p.capacity, n, take)
 	}
 
-	return want == 0
+	for _, n := range order {
+		extra := min(want, pool.Free(p.capacity, n)-takes[n])
+		takes[n] += extra
+		want -= extra
+	}
+
+	if want > 0 {
+		return false
+	}
+
+	for _, n := range order {
+		if takes[n] > 0 {
+			pool.Take(plan, p.capacity, n, takes[n], p.requirement.Held)
+		}
+	}
+
+	return true
 }
 
 // planNamedCPUs adds the CPUs of an explicit cpuset to plan: the dedicated CPUs as named units, and the shared CPUs
@@ -457,7 +542,7 @@ func (p planner) planNamedCPUs(plan *models.ClaimPlan) bool {
 
 	sharedPool := models.PoolNamed(models.CPUPoolShared)
 	for _, node := range slices.Sorted(maps.Keys(shared)) {
-		sharedPool.Take(plan, p.capacity, node, shared[node])
+		sharedPool.Take(plan, p.capacity, node, shared[node], models.HeldCPUs{})
 	}
 
 	return true

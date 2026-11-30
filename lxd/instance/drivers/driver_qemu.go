@@ -4606,6 +4606,37 @@ func (d *qemu) addCPUMemoryConfig(cfg *[]cfgSection, cpuInfo *cpuTopology, maxCP
 	return nil
 }
 
+// numaNodeMemory returns the size in MiB of the memory backend of each guest NUMA node, in proportion to vcpus, the
+// number of vCPUs of each node. Each size except the first is a whole number of pages of pageMB MiB, and the first node
+// gets the remainder, thus the sizes add up to memSizeMB. It returns nil when a node gets no memory.
+func numaNodeMemory(memSizeMB int64, vcpus []int, pageMB int64) []int64 {
+	var total int64
+	for _, count := range vcpus {
+		total += int64(count)
+	}
+
+	if len(vcpus) == 0 || total == 0 {
+		return nil
+	}
+
+	pageMB = max(pageMB, 1)
+	sizes := make([]int64, len(vcpus))
+	var given int64
+	for i, count := range vcpus[1:] {
+		sizes[i+1] = memSizeMB * int64(count) / total / pageMB * pageMB
+		given += sizes[i+1]
+	}
+
+	sizes[0] = memSizeMB - given
+	for _, size := range sizes {
+		if size <= 0 {
+			return nil
+		}
+	}
+
+	return sizes
+}
+
 // addRootDriveConfig adds the qemu config required for adding the root drive.
 func (d *qemu) addRootDriveConfig(busAllocate busAllocator, mountInfo *storagePools.MountInfo, bootIndexes map[string]int, rootDriveConf deviceConfig.MountEntryItem) (monitorHook, error) {
 	if rootDriveConf.TargetPath != "/" {

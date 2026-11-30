@@ -72,3 +72,29 @@ func TestCPUClaimAgreesPool(t *testing.T) {
 		})
 	}
 }
+
+func TestMovesCPUPool(t *testing.T) {
+	dedicated := dbCluster.InstanceClaim{DedicatedCPUs: []int64{0}}
+	shared := dbCluster.InstanceClaim{SharedCPUs: []dbCluster.NodeCount{{NUMANode: 0, Count: 1}}}
+
+	tests := []struct {
+		name string
+		have dbCluster.InstanceClaim
+		pool string
+		want bool
+	}{
+		{name: "Dedicated to shared", have: dedicated, pool: CPUPoolShared, want: true},
+		{name: "Shared to dedicated", have: shared, pool: CPUPoolDedicated, want: true},
+		{name: "Dedicated stays", have: dedicated, pool: CPUPoolDedicated},
+		{name: "A plan without CPUs", have: shared, pool: ""},
+		{name: "A claim without CPUs", pool: CPUPoolDedicated},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			plan := &ClaimPlan{}
+			plan.Rung.Pool = test.pool
+			assert.Equal(t, test.want, movesCPUPool(test.have, plan))
+		})
+	}
+}

@@ -85,6 +85,77 @@ func TestReconcileClaims(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestReconcileClaimsRunningVMPreferDedicated(t *testing.T) {
+	features.EnableForTest(t, features.CapabilityPlacement)
+
+	testCluster, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	// 4 dedicated CPUs and 8 shared CPUs on node 0, with no dedicated reserve.
+	var member db.NodeInfo
+	err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		id, err := tx.CreateNode("member01", "192.0.2.1")
+		require.NoError(t, err)
+
+		cpus := make([]dbCluster.CPURow, 0, 12)
+		for cpu := range int64(12) {
+			pool := dbCluster.ResourceTypeCPUShared
+			if cpu < 4 {
+				pool = dbCluster.ResourceTypeCPUDedicated
+			}
+
+			cpus = append(cpus, dbCluster.CPURow{CPU: cpu, Core: cpu - cpu%2, Pool: pool})
+		}
+
+		err = dbCluster.ReplaceNodeCPUClassification(ctx, tx.Tx(), id, cpus, []dbCluster.InventoryRow{
+			{ResourceType: dbCluster.ResourceTypeCPUShared, GroupKey: "numa0", Capacity: 8, Overcommit: 100},
+		})
+		require.NoError(t, err)
+
+		_, err = tx.Tx().ExecContext(ctx, `INSERT INTO instances (id, node_id, name, architecture, type, project_id, description) VALUES (1, ?, 'v1', 2, 1, 1, '')`, id)
+		require.NoError(t, err)
+
+		member = db.NodeInfo{ID: id, Name: "member01", Address: "192.0.2.1", Config: map[string]string{"resources.cpu.dedicated.reserve": "0"}}
+		_, err = ReconcileClaims(ctx, tx, ReconcileTarget{Member: member, InstanceID: 1, Requirement: &CapabilityRequirement{CPUPool: models.CPUPoolPreferDedicated, CPUCount: 2}})
+		return err
+	})
+	require.NoError(t, err)
+
+	reconcile := func(runningVM bool) (dbCluster.InstanceClaim, error) {
+		var claim dbCluster.InstanceClaim
+		err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+			target := ReconcileTarget{Member: member, InstanceID: 1, RunningVM: runningVM, Requirement: &CapabilityRequirement{CPUPool: models.CPUPoolPreferDedicated, CPUCount: 6}}
+			_, err := ReconcileClaims(ctx, tx, target)
+			if err != nil {
+				return err
+			}
+
+			claim, err = dbCluster.GetInstanceClaim(ctx, tx.Tx(), member.ID, 1)
+			return err
+		})
+
+		return claim, err
+	}
+
+	// A running VM that grows past the free dedicated CPUs cannot move to shared, and its claim does not change.
+	_, err = reconcile(true)
+	require.ErrorIs(t, err, ErrRunningVMPoolChange)
+
+	err = testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		claim, err := dbCluster.GetInstanceClaim(ctx, tx.Tx(), member.ID, 1)
+		require.NoError(t, err)
+		assert.Len(t, claim.DedicatedCPUs, 2)
+		return nil
+	})
+	require.NoError(t, err)
+
+	// A stopped VM moves to shared.
+	claim, err := reconcile(false)
+	require.NoError(t, err)
+	assert.Empty(t, claim.DedicatedCPUs)
+	assert.Equal(t, []dbCluster.NodeCount{{NUMANode: 0, Count: 6}}, claim.SharedCPUs)
+}
+
 func TestReconcileClaimsDeviceSelector(t *testing.T) {
 	features.EnableForTest(t, features.CapabilityPlacement)
 

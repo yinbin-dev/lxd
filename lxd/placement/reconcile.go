@@ -232,7 +232,8 @@ func (r *reconciler) releaseDropped(ctx context.Context, tx *db.ClusterTx) error
 	return dbCluster.ReleaseInstanceCPUClaim(ctx, tx.Tx(), r.target.InstanceID, r.target.Member.ID)
 }
 
-// planDeficit returns the plan of the deficit on the member, or nil when the claim gets no new unit.
+// planDeficit returns the plan of the deficit on the member, or nil when the claim gets no new unit. It rejects a plan
+// that moves the CPU claim of a running VM to a different pool.
 func (r *reconciler) planDeficit(ctx context.Context, tx *db.ClusterTx) (*ClaimPlan, error) {
 	if !HasCapabilityDeficit(r.deficit) {
 		return nil, nil
@@ -241,6 +242,10 @@ func (r *reconciler) planDeficit(ctx context.Context, tx *db.ClusterTx) (*ClaimP
 	plan, err := PlanClaim(ctx, tx, r.target.Member, Request{Capability: &r.deficit})
 	if err != nil {
 		return nil, fmt.Errorf("Failed claiming the capability of the instance on member %q: %w", r.target.Member.Name, err)
+	}
+
+	if r.target.RunningVM && plan != nil && movesCPUPool(r.have, plan) {
+		return nil, ErrRunningVMPoolChange
 	}
 
 	return plan, nil
@@ -277,6 +282,12 @@ func heldCPUs(claim dbCluster.InstanceClaim) models.HeldCPUs {
 	}
 
 	return held
+}
+
+// movesCPUPool reports whether plan puts the CPU claim of have in a different pool. A claim without CPUs has no pool.
+func movesCPUPool(have dbCluster.InstanceClaim, plan *ClaimPlan) bool {
+	held := models.PoolOf(have)
+	return held != nil && plan.Rung.Pool != "" && held.Name() != plan.Rung.Pool
 }
 
 // HasCapabilityDeficit reports whether requirement asks for a device or for CPUs.

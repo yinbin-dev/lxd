@@ -528,6 +528,10 @@ type qemuCPUOpts struct {
 	hugepages           string
 	memory              int64
 	qemuMemObjectFormat string
+
+	// memoryPerNode is the size in MiB of the memory backend of each NUMA node. When it is empty, each backend has
+	// the size memory.
+	memoryPerNode []int64
 }
 
 func qemuCPUNumaHostNode(opts *qemuCPUOpts, index int) []cfgSection {
@@ -544,7 +548,12 @@ func qemuCPUNumaHostNode(opts *qemuCPUOpts, index int) []cfgSection {
 		entries = append(entries, cfgEntry{key: "qom-type", value: "memory-backend-memfd"})
 	}
 
-	entries = append(entries, cfgEntry{key: "size", value: fmt.Sprintf("%dM", opts.memory)})
+	size := opts.memory
+	if index < len(opts.memoryPerNode) {
+		size = opts.memoryPerNode[index]
+	}
+
+	entries = append(entries, cfgEntry{key: "size", value: fmt.Sprintf("%dM", size)})
 
 	return []cfgSection{{
 		name:    fmt.Sprintf("object \"mem%d\"", index),

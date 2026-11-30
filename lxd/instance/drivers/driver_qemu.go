@@ -4539,8 +4539,13 @@ func (d *qemu) addCPUMemoryConfig(cfg *[]cfgSection, cpuInfo *cpuTopology, maxCP
 		// Iterate the host NUMA nodes in a stable order so the generated QEMU
 		// config (node IDs, memory backends and vCPU mappings) stays consistent
 		// across runs. cpuInfo.nodes is a map, whose iteration order is random.
-		sortedHostNodes := slices.Sorted(maps.Keys(cpuInfo.nodes))
-		for _, hostNode := range sortedHostNodes {
+		// The order of a shared claim puts the node of the accelerator on guest node 0.
+		hostNodeOrder := cpuInfo.nodeOrder
+		if len(hostNodeOrder) == 0 {
+			hostNodeOrder = slices.Sorted(maps.Keys(cpuInfo.nodes))
+		}
+
+		for _, hostNode := range hostNodeOrder {
 			entry := cpuInfo.nodes[hostNode]
 			hostNodes = append(hostNodes, hostNode)
 
@@ -4594,6 +4599,26 @@ func (d *qemu) addCPUMemoryConfig(cfg *[]cfgSection, cpuInfo *cpuTopology, maxCP
 	if d.architecture == osarch.ARCH_64BIT_INTEL_X86 {
 		// On x86_64 the memory is split across one backend per NUMA node.
 		nodeMemory = memSizeMB / int64(len(hostNodes))
+
+		// The memory backend of each node of a shared claim gets the share of its vCPUs.
+		if len(cpuInfo.nodeOrder) > 1 {
+			vcpus := make([]int, 0, len(hostNodes))
+			for _, hostNode := range hostNodes {
+				vcpus = append(vcpus, len(cpuInfo.nodes[hostNode]))
+			}
+
+			pageMB := int64(0)
+			if cpuOpts.hugepages != "" {
+				memory, err := resources.GetMemory()
+				if err != nil {
+					return fmt.Errorf("Failed reading the hugepage size: %w", err)
+				}
+
+				pageMB = int64(memory.HugepagesSize / 1024 / 1024)
+			}
+
+			cpuOpts.memoryPerNode = numaNodeMemory(memSizeMB, vcpus, pageMB)
+		}
 	}
 
 	cpuOpts.memory = nodeMemory
@@ -9625,6 +9650,10 @@ type cpuTopology struct {
 	threads int
 	vcpus   map[uint64]uint64
 	nodes   map[uint64][]uint64
+
+	// nodeOrder is the order of the host NUMA nodes of a shared claim, with the node of the accelerator first. It is
+	// empty when the host nodes have no order.
+	nodeOrder []uint64
 }
 
 // maxCPUs returns the maximum number of vCPUs to expose to the VM, used as the vCPU
@@ -9685,6 +9714,10 @@ func (d *qemu) cpuTopology(limit string, sharedClaim []dbCluster.NodeCount) (*cp
 			vcpu := uint64(0)
 			for _, part := range sharedClaim {
 				node := uint64(part.NUMANode)
+				if !slices.Contains(topology.nodeOrder, node) {
+					topology.nodeOrder = append(topology.nodeOrder, node)
+				}
+
 				for range part.Count {
 					if vcpu >= uint64(nrLimit) {
 						break

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -15,6 +16,9 @@ import (
 
 // ErrRunningVMPoolChange marks a config change that moves the CPU claim of a running VM to a different pool.
 var ErrRunningVMPoolChange = errors.New("Cannot move a running VM to a different CPU pool, stop the instance first")
+
+// ErrCPUsOnNewNUMANode marks a size increase that adds CPUs of an instance on a NUMA node that it does not use.
+var ErrCPUsOnNewNUMANode = errors.New("Cannot add CPUs to the instance on a NUMA node that it does not use")
 
 // ReconcileTarget is the instance whose claims ReconcileClaims makes agree with its config.
 type ReconcileTarget struct {
@@ -288,6 +292,95 @@ func heldCPUs(claim dbCluster.InstanceClaim) models.HeldCPUs {
 func movesCPUPool(have dbCluster.InstanceClaim, plan *ClaimPlan) bool {
 	held := models.PoolOf(have)
 	return held != nil && plan.Rung.Pool != "" && held.Name() != plan.Rung.Pool
+}
+
+// checkScaleUpNodes returns an error that wraps ErrCPUsOnNewNUMANode when plan increases the CPU count of the claim
+// in have, and puts CPUs on a NUMA node that have does not use. It permits the plan in these cases: the new count is
+// more than one allowed node can hold in the pool of the plan, the allowed nodes do not include a node of have, or
+// the plan changes the pool of a request that is not prefer_dedicated.
+func checkScaleUpNodes(have dbCluster.InstanceClaim, want CapabilityRequirement, plan *ClaimPlan, capacity dbCluster.MemberCapacity) error {
+	if plan == nil || plan.Rung.Pool == "" {
+		return nil
+	}
+
+	used := map[int64]bool{}
+	for node := range have.DedicatedOnNode {
+		used[node] = true
+	}
+
+	for _, shared := range have.SharedCPUs {
+		used[shared.NUMANode] = true
+	}
+
+	heldCount := models.CPUsOf(have)
+	if heldCount == 0 || want.CPUCount <= heldCount {
+		return nil
+	}
+
+	heldPool := models.PoolOf(have)
+	if heldPool != nil && plan.Rung.Pool != heldPool.Name() && want.CPUPool != models.CPUPoolPreferDedicated {
+		return nil
+	}
+
+	for node := range used {
+		if !slices.Contains(plan.AllowedNodes, node) {
+			return nil
+		}
+	}
+
+	if want.CPUCount > largestNodeSize(capacity, plan.Rung.Pool, plan.AllowedNodes) {
+		return nil
+	}
+
+	planned := map[int64]bool{}
+	for _, cpu := range plan.DedicatedCPUs {
+		planned[capacity.CPUNode[cpu]] = true
+	}
+
+	for _, unit := range plan.Units {
+		if unit.ResourceType == dbCluster.ResourceTypeCPUShared {
+			planned[unit.NUMANode] = true
+		}
+	}
+
+	var added []int64
+	for _, node := range slices.Sorted(maps.Keys(planned)) {
+		if !used[node] {
+			added = append(added, node)
+		}
+	}
+
+	if len(added) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w: the new CPUs need NUMA nodes %v, and the instance uses NUMA nodes %v", ErrCPUsOnNewNUMANode, added, slices.Sorted(maps.Keys(used)))
+}
+
+// largestNodeSize returns the most CPUs that one of the allowed nodes can hold in pool: its dedicated CPUs, free and
+// held, or the limit of its shared capacity.
+func largestNodeSize(capacity dbCluster.MemberCapacity, pool string, allowed []int64) int64 {
+	sizes := map[int64]int64{}
+	switch pool {
+	case CPUPoolDedicated:
+		for cpu, cpuPool := range capacity.CPUPools {
+			if cpuPool == dbCluster.ResourceTypeCPUDedicated {
+				sizes[capacity.CPUNode[cpu]]++
+			}
+		}
+
+	case CPUPoolShared:
+		for _, shared := range capacity.Shared {
+			sizes[shared.NUMANode] = shared.Limit
+		}
+	}
+
+	var largest int64
+	for _, node := range allowed {
+		largest = max(largest, sizes[node])
+	}
+
+	return largest
 }
 
 // HasCapabilityDeficit reports whether requirement asks for a device or for CPUs.

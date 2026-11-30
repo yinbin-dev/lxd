@@ -40,6 +40,22 @@ type gpuAttributes struct {
 	Cards   []gpuCard `json:"cards,omitempty"`
 }
 
+// GPUCards returns the PCI addresses of the GPUs of a gpu_physical or gpu_sriov inventory row, from its attributes.
+func GPUCards(attributes string) ([]string, error) {
+	var parsed gpuAttributes
+	err := json.Unmarshal([]byte(attributes), &parsed)
+	if err != nil {
+		return nil, fmt.Errorf("Failed parsing the GPU inventory attributes: %w", err)
+	}
+
+	cards := make([]string, 0, len(parsed.Cards))
+	for _, card := range parsed.Cards {
+		cards = append(cards, card.PCI)
+	}
+
+	return cards, nil
+}
+
 // GPUSource gives the gpu_mig, gpu_sriov and gpu_physical rows of the GPUs of the host.
 type GPUSource struct {
 	// ListMIG lists the MIG devices of a GPU.

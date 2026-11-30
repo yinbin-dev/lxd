@@ -16,6 +16,7 @@ import (
 	pcidev "github.com/canonical/lxd/lxd/device/pci"
 	"github.com/canonical/lxd/lxd/instance"
 	"github.com/canonical/lxd/lxd/instance/instancetype"
+	"github.com/canonical/lxd/lxd/placement/inventory"
 	"github.com/canonical/lxd/lxd/resources"
 	"github.com/canonical/lxd/lxd/util"
 	"github.com/canonical/lxd/shared"
@@ -161,8 +162,11 @@ func (d *gpuPhysical) startContainer() (*deviceConfig.RunConfig, error) {
 	sawNvidia := false
 	found := false
 
-	// The capability claim debits one NUMA node. Only the GPUs on that node can serve the device.
-	claimNode, hasClaimNode := d.claimedNUMANode()
+	// The capability claim holds one GPU of an inventory row. One free GPU of that row serves the device.
+	claim, hasClaim, err := d.claimedGPUs()
+	if err != nil {
+		return nil, err
+	}
 
 	for _, gpu := range gpus.Cards {
 		// Skip any cards that are not selected.
@@ -170,8 +174,25 @@ func (d *gpuPhysical) startContainer() (*deviceConfig.RunConfig, error) {
 			continue
 		}
 
-		if hasClaimNode && int64(gpu.NUMANode) != claimNode {
-			continue
+		if hasClaim {
+			if found {
+				break
+			}
+
+			serves, err := claim.serves(gpu)
+			if err != nil {
+				return nil, err
+			}
+
+			if !serves {
+				continue
+			}
+
+			// The other instances skip the GPU that this device holds.
+			err = d.volatileSet(map[string]string{"last_state.pci.slot.name": gpu.PCIAddress})
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		// We found a match.
@@ -264,6 +285,10 @@ func (d *gpuPhysical) startContainer() (*deviceConfig.RunConfig, error) {
 	}
 
 	if !found {
+		if hasClaim {
+			return nil, errNoFreeUnitOnNode("gpu_physical", claim.node)
+		}
+
 		return nil, errors.New("Failed detecting requested GPU device")
 	}
 
@@ -281,8 +306,11 @@ func (d *gpuPhysical) startVM() (*deviceConfig.RunConfig, error) {
 	saveData := make(map[string]string)
 	var pciAddress string
 
-	// The capability claim debits one NUMA node. Only the GPUs on that node can serve the device.
-	claimNode, hasClaimNode := d.claimedNUMANode()
+	// The capability claim holds one GPU of an inventory row. One free GPU of that row serves the device.
+	claim, hasClaim, err := d.claimedGPUs()
+	if err != nil {
+		return nil, err
+	}
 
 	for _, gpu := range gpus.Cards {
 		// Skip any cards that are not selected.
@@ -290,8 +318,15 @@ func (d *gpuPhysical) startVM() (*deviceConfig.RunConfig, error) {
 			continue
 		}
 
-		if hasClaimNode && int64(gpu.NUMANode) != claimNode {
-			continue
+		if hasClaim {
+			serves, err := claim.serves(gpu)
+			if err != nil {
+				return nil, err
+			}
+
+			if !serves {
+				continue
+			}
 		}
 
 		// Check for existing running processes tied to the GPU.
@@ -321,9 +356,16 @@ func (d *gpuPhysical) startVM() (*deviceConfig.RunConfig, error) {
 		}
 
 		pciAddress = gpu.PCIAddress
+		if hasClaim {
+			break
+		}
 	}
 
 	if pciAddress == "" {
+		if hasClaim {
+			return nil, errNoFreeUnitOnNode("gpu_physical", claim.node)
+		}
+
 		return nil, errors.New("Failed detecting requested GPU device")
 	}
 
@@ -359,6 +401,95 @@ func (d *gpuPhysical) startVM() (*deviceConfig.RunConfig, error) {
 	}
 
 	return &runConf, nil
+}
+
+// gpuClaim is the GPUs that the gpu_physical unit of the claim of a device can use.
+type gpuClaim struct {
+	node int64           // The NUMA node of the claimed inventory row.
+	free map[string]bool // The PCI addresses of the GPUs of the row that no other local instance holds.
+}
+
+// serves reports whether gpu is a free GPU of the claim, with no active VF and no MIG mode.
+func (c gpuClaim) serves(gpu api.ResourcesGPUCard) (bool, error) {
+	if !c.free[gpu.PCIAddress] || (gpu.SRIOV != nil && gpu.SRIOV.CurrentVFs > 0) {
+		return false, nil
+	}
+
+	// A GPU without the NVIDIA driver, for example a GPU bound to vfio-pci, has no MIG mode.
+	if gpu.Nvidia == nil {
+		return true, nil
+	}
+
+	enabled, _, err := cdi.ListMIGDevices(gpu.PCIAddress)
+	if err != nil {
+		return false, err
+	}
+
+	return !enabled, nil
+}
+
+// claimedGPUs returns the GPUs that the capability claim of the device can use, and false when the device has no
+// claim or names its GPU with pci or id.
+func (d *gpuPhysical) claimedGPUs() (gpuClaim, bool, error) {
+	if d.config["pci"] != "" || d.config["id"] != "" {
+		return gpuClaim{}, false, nil
+	}
+
+	unit, ok, err := d.claimedUnit()
+	if err != nil || !ok {
+		return gpuClaim{}, false, err
+	}
+
+	row, err := d.claimedRow(unit)
+	if err != nil {
+		return gpuClaim{}, false, err
+	}
+
+	cards, err := inventory.GPUCards(row.Attributes)
+	if err != nil {
+		return gpuClaim{}, false, err
+	}
+
+	held, err := d.heldGPUs()
+	if err != nil {
+		return gpuClaim{}, false, err
+	}
+
+	claim := gpuClaim{
+		node: unit.NUMANode,
+		free: map[string]bool{},
+	}
+
+	for _, card := range cards {
+		claim.free[card] = !held[card]
+	}
+
+	return claim, true, nil
+}
+
+// heldGPUs returns the PCI addresses of the GPUs that the gpu devices of the other running local instances hold.
+func (d *gpuPhysical) heldGPUs() (map[string]bool, error) {
+	instances, err := instance.LoadNodeAll(d.state, instancetype.Any)
+	if err != nil {
+		return nil, fmt.Errorf("Failed loading the local instances: %w", err)
+	}
+
+	held := map[string]bool{}
+	for _, inst := range instances {
+		if inst.ID() == d.inst.ID() {
+			continue
+		}
+
+		config := inst.ExpandedConfig()
+		for name, device := range inst.ExpandedDevices() {
+			slot := config["volatile."+name+".last_state.pci.slot.name"]
+			if device["type"] == "gpu" && slot != "" && inst.IsRunning() {
+				held[slot] = true
+			}
+		}
+	}
+
+	return held, nil
 }
 
 // pciDeviceDriverOverrideIOMMU overrides all functions in the specified device's IOMMU group (if exists) that

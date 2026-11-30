@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/lxd/device/cdi"
 	deviceConfig "github.com/canonical/lxd/lxd/device/config"
 	pcidev "github.com/canonical/lxd/lxd/device/pci"
@@ -137,16 +138,72 @@ func (d *gpuMIG) validateEnvironment() error {
 	return validatePCIDevice(d.config["pci"])
 }
 
-// migCDIID resolves the CDI identifier for the MIG device from the device config.
-// It handles three cases: a direct CDI "id", a "mig.uuid", or a "mig.gi"+"mig.ci" pair.
+// migCDIID resolves the CDI identifier for the MIG device. Without a MIG selector (mig.uuid, mig.gi and mig.ci, or a
+// CDI id) in the device config, the MIG device that the capability claim holds is the device, and it must be on the
+// GPU that the parent GPU selector of the config selects. With a MIG selector, the config resolves the device, and a
+// device that is not the claimed MIG device is an error.
 func (d *gpuMIG) migCDIID() (cdi.ID, error) {
-	// The MIG device that the capability claim holds comes first. Its UUID names one MIG device, so no parent GPU
-	// lookup is necessary.
-	unit, ok := d.claimedUnit()
-	if ok && unit.GIUUID != "" {
-		return cdi.ID{Vendor: cdi.NVIDIA, Class: cdi.MIG, Name: unit.GIUUID}, nil
+	unit, ok, err := d.claimedUnit()
+	if err != nil {
+		return cdi.ID{}, err
 	}
 
+	claimedUUID := ""
+	if ok {
+		claimedUUID = unit.GIUUID
+	}
+
+	configCDIID, _ := cdi.ToCDI(d.config["id"])
+	if claimedUUID != "" && configCDIID == nil && d.config["mig.uuid"] == "" && d.config["mig.gi"] == "" && d.config["mig.ci"] == "" {
+		err := d.checkClaimedParent(unit)
+		if err != nil {
+			return cdi.ID{}, err
+		}
+
+		return cdi.ID{Vendor: cdi.NVIDIA, Class: cdi.MIG, Name: claimedUUID}, nil
+	}
+
+	cdiID, err := d.configMIGCDIID()
+	if err != nil {
+		return cdi.ID{}, err
+	}
+
+	if claimedUUID != "" && cdiID.Name != claimedUUID {
+		return cdi.ID{}, fmt.Errorf("The MIG device %q of the device config is not the claimed MIG device %q", cdiID.Name, claimedUUID)
+	}
+
+	return cdiID, nil
+}
+
+// checkClaimedParent returns an error when the parent GPU selector of the device config (pci, a DRM id, vendorid or
+// productid) does not select the GPU of the claimed MIG device unit.
+func (d *gpuMIG) checkClaimedParent(unit dbCluster.DeviceClaim) error {
+	if d.config["pci"] == "" && d.config["id"] == "" && d.config["vendorid"] == "" && d.config["productid"] == "" {
+		return nil
+	}
+
+	row, err := d.claimedRow(unit)
+	if err != nil {
+		return err
+	}
+
+	gpus, err := resources.GetGPU()
+	if err != nil {
+		return fmt.Errorf("Failed getting GPU resources: %w", err)
+	}
+
+	for _, card := range gpus.Cards {
+		if card.PCIAddress == row.PCIAddress && gpuSelected(d.Config(), card) {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("The claimed MIG device %q is not on the GPU that the device config selects", unit.GIUUID)
+}
+
+// configMIGCDIID resolves the CDI identifier for the MIG device from the device config.
+// It handles three cases: a direct CDI "id", a "mig.uuid", or a "mig.gi"+"mig.ci" pair.
+func (d *gpuMIG) configMIGCDIID() (cdi.ID, error) {
 	// Case 1: direct CDI "id".
 	if d.config["id"] != "" {
 		cdiID, err := cdi.ToCDI(d.config["id"])

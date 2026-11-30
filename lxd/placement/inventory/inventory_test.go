@@ -96,3 +96,16 @@ func TestRowsWithoutResources(t *testing.T) {
 	_, err = Rows(Host{GPU: gpus}, []Source{GPUSource{}})
 	assert.Error(t, err)
 }
+
+func TestGPUCards(t *testing.T) {
+	cards, err := GPUCards(`{"vendor":"10de","product":"2331","cards":[{"pci":"0000:81:00.0"},{"pci":"0000:82:00.0","vfs":4}]}`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"0000:81:00.0", "0000:82:00.0"}, cards)
+
+	cards, err = GPUCards(`{"vendor":"10de","product":"2331"}`)
+	require.NoError(t, err)
+	assert.Empty(t, cards)
+
+	_, err = GPUCards("")
+	assert.Error(t, err)
+}

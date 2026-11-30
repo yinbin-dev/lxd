@@ -782,6 +782,24 @@ func (d *nicOVN) setupAcceleration(saveData map[string]string) (cleanup revert.H
 		}
 	}
 
+	// The capability claim debits one NUMA node. Only the PFs on that node can supply the VF. One PF that
+	// acceleration.parent names is the only candidate, so the node does not narrow it.
+	claimNode, hasClaimNode, err := d.claimedNUMANode()
+	if err != nil {
+		return nil, "", "", nil, 0, nil, err
+	}
+
+	if hasClaimNode && (d.config["acceleration.parent"] == "" || len(pfCandidates) > 1) {
+		pfCandidates, err = pfCandidatesOnNode(pfCandidates, claimNode, pfNUMANode)
+		if err != nil {
+			return nil, "", "", nil, 0, nil, err
+		}
+
+		if len(pfCandidates) == 0 {
+			return nil, "", "", nil, 0, nil, errNoFreeUnitOnNode("nic_accel", claimNode)
+		}
+	}
+
 	vfParent, vfRepresentor, vfDev, vfID, err := network.SRIOVFindFreeVFAndRepresentor(d.state, pfCandidates)
 	if err != nil {
 		pfCandidateNames := make([]string, 0, len(pfCandidates))

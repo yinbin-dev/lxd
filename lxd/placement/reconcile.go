@@ -36,6 +36,9 @@ type ReconcileTarget struct {
 
 	// RunningVM is true for a VM that runs. Its CPU claim cannot move to a different pool.
 	RunningVM bool
+
+	// Running is true for an instance that runs. A CPU increase cannot add a NUMA node to it.
+	Running bool
 }
 
 // reconciler is one reconciliation of the claims of an instance on its member with the requirement of its config.
@@ -74,7 +77,8 @@ type reconciler struct {
 // member. It keeps the CPU claim when its pool, its count, and the allowed nodes do not change. Otherwise, the new
 // plan of the CPU claim keeps the held CPUs first. It returns the changes to the volatile.<name>.unmet keys: "true"
 // to set a key, and "" to remove it. It writes nothing when the claims already agree. The error wraps
-// ErrNoEligibleCandidate when the member cannot supply a required unit.
+// ErrNoEligibleCandidate when the member cannot supply a required unit, and ErrCPUsOnNewNUMANode when a CPU increase
+// needs a NUMA node that the instance does not use.
 func ReconcileClaims(ctx context.Context, tx *db.ClusterTx, target ReconcileTarget) (map[string]string, error) {
 	if !features.IsEnabled(features.CapabilityPlacement) || target.Requirement == nil {
 		return nil, nil
@@ -237,7 +241,7 @@ func (r *reconciler) releaseDropped(ctx context.Context, tx *db.ClusterTx) error
 }
 
 // planDeficit returns the plan of the deficit on the member, or nil when the claim gets no new unit. It rejects a plan
-// that moves the CPU claim of a running VM to a different pool.
+// that moves the CPU claim of a running VM to a different pool, or that adds a NUMA node to a running instance.
 func (r *reconciler) planDeficit(ctx context.Context, tx *db.ClusterTx) (*ClaimPlan, error) {
 	if !HasCapabilityDeficit(r.deficit) {
 		return nil, nil
@@ -250,6 +254,18 @@ func (r *reconciler) planDeficit(ctx context.Context, tx *db.ClusterTx) (*ClaimP
 
 	if r.target.RunningVM && plan != nil && movesCPUPool(r.have, plan) {
 		return nil, ErrRunningVMPoolChange
+	}
+
+	if r.target.Running && plan != nil && plan.Rung.Pool != "" && (len(r.have.DedicatedCPUs) > 0 || len(r.have.SharedCPUs) > 0) {
+		capacity, err := dbCluster.GetMemberCapacity(ctx, tx.Tx(), r.target.Member.ID)
+		if err != nil {
+			return nil, err
+		}
+
+		err = checkScaleUpNodes(r.have, r.want, plan, capacity)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return plan, nil

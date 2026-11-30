@@ -2,6 +2,7 @@ package placement
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -154,6 +155,94 @@ func TestReconcileClaimsRunningVMPreferDedicated(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, claim.DedicatedCPUs)
 	assert.Equal(t, []dbCluster.NodeCount{{NUMANode: 0, Count: 6}}, claim.SharedCPUs)
+}
+
+func TestReconcileClaimsScaleUpNodes(t *testing.T) {
+	features.EnableForTest(t, features.CapabilityPlacement)
+
+	testCluster, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	// Node 0 has dedicated CPUs 0-7, and node 1 has dedicated CPUs 8-23. The dedicated reserve is 0.
+	var member db.NodeInfo
+	err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		id, err := tx.CreateNode("member01", "192.0.2.1")
+		require.NoError(t, err)
+
+		cpus := make([]dbCluster.CPURow, 0, 24)
+		for cpu := range int64(24) {
+			node := int64(0)
+			if cpu >= 8 {
+				node = 1
+			}
+
+			cpus = append(cpus, dbCluster.CPURow{CPU: cpu, Core: cpu - cpu%2, CacheDomain: node * 8, NUMANode: node, Pool: dbCluster.ResourceTypeCPUDedicated})
+		}
+
+		err = dbCluster.ReplaceNodeCPUClassification(ctx, tx.Tx(), id, cpus, []dbCluster.InventoryRow{
+			{ResourceType: dbCluster.ResourceTypeCPUShared, GroupKey: "numa0", NUMANode: 0, Capacity: 0, Overcommit: 100},
+			{ResourceType: dbCluster.ResourceTypeCPUShared, GroupKey: "numa1", NUMANode: 1, Capacity: 0, Overcommit: 100},
+		})
+		require.NoError(t, err)
+
+		for i := range 2 {
+			_, err = tx.Tx().ExecContext(ctx, `INSERT INTO instances (id, node_id, name, architecture, type, project_id, description) VALUES (?, ?, ?, 2, 0, 1, '')`, i+1, id, fmt.Sprintf("c%d", i+1))
+			require.NoError(t, err)
+		}
+
+		member = db.NodeInfo{ID: id, Name: "member01", Address: "192.0.2.1", Config: map[string]string{"resources.cpu.dedicated.reserve": "0"}}
+
+		// Instance 1 holds 4 CPUs on node 0, and instance 2 holds CPUs 4 and 5.
+		_, err = ReconcileClaims(ctx, tx, ReconcileTarget{Member: member, InstanceID: 1, Requirement: &CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 4}})
+		require.NoError(t, err)
+		_, err = ReconcileClaims(ctx, tx, ReconcileTarget{Member: member, InstanceID: 2, Requirement: &CapabilityRequirement{CPUSet: []int64{4, 5}}})
+		return err
+	})
+	require.NoError(t, err)
+
+	resize := func(count int64, running bool) (dbCluster.InstanceClaim, error) {
+		var claim dbCluster.InstanceClaim
+		err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+			_, err := ReconcileClaims(ctx, tx, ReconcileTarget{Member: member, InstanceID: 1, Running: running, Requirement: &CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: count}})
+			if err != nil {
+				return err
+			}
+
+			claim, err = dbCluster.GetInstanceClaim(ctx, tx.Tx(), member.ID, 1)
+			return err
+		})
+
+		return claim, err
+	}
+
+	// An increase to 6 stays on node 0.
+	claim, err := resize(6, true)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{0, 1, 2, 3, 6, 7}, claim.DedicatedCPUs)
+
+	// An increase to 8 needs node 1, which can hold 8 CPUs. The change fails, and the claim does not change.
+	_, err = resize(8, true)
+	require.ErrorIs(t, err, ErrCPUsOnNewNUMANode)
+
+	err = testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		claim, err := dbCluster.GetInstanceClaim(ctx, tx.Tx(), member.ID, 1)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{0, 1, 2, 3, 6, 7}, claim.DedicatedCPUs)
+		return nil
+	})
+	require.NoError(t, err)
+
+	// The same increase at a start succeeds, because the instance does not run. It keeps the CPUs on node 0.
+	claim, err = resize(8, false)
+	require.NoError(t, err)
+	assert.Len(t, claim.DedicatedCPUs, 8)
+	assert.Subset(t, claim.DedicatedCPUs, []int64{0, 1, 2, 3, 6, 7})
+
+	// An increase to 18 is more than node 1 can hold. The claim keeps its CPUs and spans the two nodes.
+	claim, err = resize(18, true)
+	require.NoError(t, err)
+	assert.Len(t, claim.DedicatedCPUs, 18)
+	assert.Subset(t, claim.DedicatedCPUs, []int64{0, 1, 2, 3, 6, 7})
 }
 
 func TestReconcileClaimsDeviceSelector(t *testing.T) {

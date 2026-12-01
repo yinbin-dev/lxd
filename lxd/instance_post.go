@@ -813,6 +813,11 @@ func instancePostClusteringMigrate(s *state.State, srcPool storagePools.Pool, sr
 		return nil, errors.New("The destination cluster member is evacuated")
 	}
 
+	// Make sure that the destination member takes new instances.
+	if newMember.PlacementHold {
+		return nil, api.StatusErrorf(http.StatusServiceUnavailable, "The destination cluster member gets no new instances while its instances start or stop")
+	}
+
 	stateful := req.Live
 	allowInconsistent := req.AllowInconsistent
 
@@ -1097,6 +1102,11 @@ func instancePostClusteringMigrateWithRemoteStorage(s *state.State, srcPool stor
 	// Check this function is only run on the target member.
 	if s.ServerName != newMember.Name {
 		return nil, errors.New("Remote shared storage instance move when source member is offline must be run on target member")
+	}
+
+	// Make sure that the destination member takes new instances.
+	if newMember.PlacementHold {
+		return nil, api.StatusErrorf(http.StatusServiceUnavailable, "The destination cluster member gets no new instances while its instances start or stop")
 	}
 
 	finalName := srcInst.Name()

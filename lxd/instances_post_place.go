@@ -266,6 +266,11 @@ func instancesPostCreateRecord(ctx context.Context, s *state.State, tx *db.Clust
 		return internalInstanceCreatePost{}, api.StatusErrorf(http.StatusBadRequest, "%w", err)
 	}
 
+	// Placement never selects a member with a placement hold, but the user can target one.
+	if target != nil && target.PlacementHold {
+		return internalInstanceCreatePost{}, api.StatusErrorf(http.StatusServiceUnavailable, "Cluster member %q gets no new instances while its instances start or stop", target.Name)
+	}
+
 	node := s.ServerName
 	memberArch := s.OS.Architectures[0]
 	if target != nil && target.Name != "" && target.Name != s.ServerName {

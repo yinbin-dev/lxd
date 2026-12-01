@@ -10,8 +10,10 @@ import (
 	"github.com/canonical/lxd/lxd/db"
 	deviceConfig "github.com/canonical/lxd/lxd/device/config"
 	"github.com/canonical/lxd/lxd/instance"
+	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/state"
 	"github.com/canonical/lxd/shared/api"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/logger"
 )
 
@@ -96,4 +98,55 @@ func TestDeviceVolatile(t *testing.T) {
 
 	assert.Equal(t, map[string]string{"hwaddr": "00:16:3e:00:00:04"}, d.deviceVolatile("eth1"))
 	assert.Empty(t, d.deviceVolatile("eth2"))
+}
+
+func TestRejectNewDeviceUnit(t *testing.T) {
+	features.EnableForTest(t, features.CapabilityPlacement)
+
+	tests := []struct {
+		name    string
+		devices deviceConfig.Devices
+		wantErr string
+	}{
+		{
+			name:    "No device",
+			devices: deviceConfig.Devices{},
+		},
+		{
+			name:    "Disk and plain nic",
+			devices: deviceConfig.Devices{"root": {"type": "disk"}, "eth0": {"type": "nic", "nictype": "ovn"}},
+		},
+		{
+			name:    "Physical gpu",
+			devices: deviceConfig.Devices{"gpu0": {"type": "gpu"}},
+			wantErr: `Device "gpu0" cannot be added`,
+		},
+		{
+			name:    "Preferred mig gpu",
+			devices: deviceConfig.Devices{"gpu0": {"type": "gpu", "gputype": "mig", "mig.gi": "1", "mig.ci": "0", "required": "false"}},
+			wantErr: `Device "gpu0" cannot be added`,
+		},
+		{
+			name:    "vdpa nic",
+			devices: deviceConfig.Devices{"eth1": {"type": "nic", "network": "ovn0", "acceleration": "vdpa"}},
+			wantErr: `Device "eth1" cannot be added`,
+		},
+		{
+			name:    "mdev gpu",
+			devices: deviceConfig.Devices{"gpu0": {"type": "gpu", "gputype": "mdev"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &common{dbType: instancetype.Container}
+			err := d.rejectNewDeviceUnit(tt.devices)
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
 }

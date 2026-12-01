@@ -34,6 +34,7 @@ import (
 	"github.com/canonical/lxd/lxd/lifecycle"
 	"github.com/canonical/lxd/lxd/locking"
 	"github.com/canonical/lxd/lxd/migration"
+	"github.com/canonical/lxd/lxd/placement"
 	"github.com/canonical/lxd/lxd/project"
 	"github.com/canonical/lxd/lxd/project/limits"
 	"github.com/canonical/lxd/lxd/response"
@@ -3017,4 +3018,23 @@ func (d *common) capabilityClaim() (dbCluster.InstanceClaim, bool, error) {
 	}
 
 	return claim, !claim.IsEmpty(), nil
+}
+
+// rejectNewDeviceUnit returns an error when addDevices has a gpu device or an accelerated nic device. Such a device
+// needs a placement unit, and a running instance cannot take a new unit, because its CPUs and memory cannot move.
+func (d *common) rejectNewDeviceUnit(addDevices deviceConfig.Devices) error {
+	if !features.IsEnabled(features.CapabilityPlacement) {
+		return nil
+	}
+
+	requirement, err := placement.DeriveCapabilityRequirement(d.dbType, map[string]string{}, addDevices)
+	if err != nil {
+		return err
+	}
+
+	if len(requirement.Devices) == 0 {
+		return nil
+	}
+
+	return api.StatusErrorf(http.StatusBadRequest, "Device %q cannot be added to a running instance with capability placement, stop the instance first", requirement.Devices[0].Device)
 }

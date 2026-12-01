@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/canonical/lxd/lxd/state"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/entity"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/logger"
 )
 
@@ -388,6 +390,40 @@ func pinDaemon(cpus []int64) error {
 	}
 
 	return errors.New("Failed pinning the threads of the daemon: each pass found a new thread")
+}
+
+// setPlacementHold sets or clears the placement hold of this member. A set operates only with capability placement.
+// A clear operates also without it, so that a hold from a run with the preview does not stay. A clear tries again a
+// few times, because a hold that stays keeps the member out of placement.
+func setPlacementHold(ctx context.Context, s *state.State, hold bool) error {
+	if s.DB.Cluster == nil || (hold && !features.IsEnabled(features.CapabilityPlacement)) {
+		return nil
+	}
+
+	attempts := 1
+	if !hold {
+		attempts = 5
+	}
+
+	var err error
+	for attempt := range attempts {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * time.Second):
+			}
+		}
+
+		err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+			return tx.SetNodePlacementHold(ctx, tx.GetNodeID(), hold)
+		})
+		if err == nil {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("Failed setting the placement hold of the member to %v: %w", hold, err)
 }
 
 // reconcileLocalInstanceClaims makes the claims of the instances of this member agree with their run state, at daemon

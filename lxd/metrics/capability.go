@@ -38,6 +38,14 @@ func SetCapabilityGauge(metric MetricType, labels map[string]string, value float
 	capabilityStore.samples[metric][labelKey(labels)] = Sample{Labels: maps.Clone(labels), Value: value}
 }
 
+// DeleteCapabilityGauge removes the sample of metric with labels.
+func DeleteCapabilityGauge(metric MetricType, labels map[string]string) {
+	capabilityStore.mu.Lock()
+	defer capabilityStore.mu.Unlock()
+
+	delete(capabilityStore.samples[metric], labelKey(labels))
+}
+
 // IncreaseCapabilityCounter adds one to the sample of metric with labels.
 func IncreaseCapabilityCounter(metric MetricType, labels map[string]string) {
 	capabilityStore.mu.Lock()

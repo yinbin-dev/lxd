@@ -100,6 +100,7 @@ func (m *MetricSet) String() string {
 		ReplicatorLastSuccessOldestSnapshotTimestamp,
 		DevicesWithoutNUMANode,
 		CPUTopologyUnknown,
+		CapabilityApplyFailedCPUs,
 		CapabilityUnitsAvailable,
 		CapabilityUnitsTotal,
 		CPUSharedAllocated,

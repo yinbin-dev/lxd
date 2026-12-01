@@ -32,6 +32,8 @@ const (
 	CPUSplitInstances
 	// CPUs represents the total number of effective CPUs.
 	CPUs
+	// CapabilityApplyFailedCPUs represents the CPUs that a running instance holds in its claim, and that its guest does not use.
+	CapabilityApplyFailedCPUs
 	// CapabilityUnitsAvailable represents the units of a resource type that placement can still give out on this member.
 	CapabilityUnitsAvailable
 	// CapabilityUnitsTotal represents the units of a resource type on this member.
@@ -193,6 +195,7 @@ var MetricNames = map[MetricType]string{
 	APIOngoingRequests:             "lxd_api_requests_ongoing",
 	CPUSecondsTotal:                "lxd_cpu_seconds_total",
 	CPUs:                           "lxd_cpu_effective_total",
+	CapabilityApplyFailedCPUs:      "lxd_capability_apply_failed_cpus",
 	CapabilityUnitsAvailable:       "lxd_capability_units_available",
 	CapabilityUnitsTotal:           "lxd_capability_units_total",
 	CPUSharedAllocated:             "lxd_cpu_shared_allocated",
@@ -281,6 +284,7 @@ var MetricHeaders = map[MetricType]string{
 	APIOngoingRequests:             "# HELP lxd_api_requests_ongoing The number of API requests currently being handled.",
 	CPUSecondsTotal:                "# HELP lxd_cpu_seconds_total The total number of CPU time used in seconds.",
 	CPUs:                           "# HELP lxd_cpu_effective_total The total number of effective CPUs.",
+	CapabilityApplyFailedCPUs:      "# HELP lxd_capability_apply_failed_cpus The CPUs that a running instance holds in its claim, and that its guest does not use, after a live CPU change failed.",
 	CapabilityUnitsAvailable:       "# HELP lxd_capability_units_available The units of a resource type that placement can still give out on this member.",
 	CapabilityUnitsTotal:           "# HELP lxd_capability_units_total The units of a resource type on this member, after overcommit.",
 	CPUSharedAllocated:             "# HELP lxd_cpu_shared_allocated The shared CPU capacity that instances hold on a NUMA node.",

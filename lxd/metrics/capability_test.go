@@ -26,3 +26,22 @@ func TestIncreaseCapabilityCounter(t *testing.T) {
 	samples := CapabilitySamples()[WarningsTotal]
 	assert.Equal(t, []Sample{{Labels: labels, Value: 2}}, samples)
 }
+
+func TestDeleteCapabilityGauge(t *testing.T) {
+	first := map[string]string{"project": "default", "name": "c1", "type": "container"}
+	second := map[string]string{"project": "default", "name": "v1", "type": "virtual-machine"}
+	SetCapabilityGauge(CapabilityApplyFailedCPUs, first, 4)
+	SetCapabilityGauge(CapabilityApplyFailedCPUs, second, 2)
+
+	DeleteCapabilityGauge(CapabilityApplyFailedCPUs, first)
+	DeleteCapabilityGauge(CapabilityApplyFailedCPUs, map[string]string{"project": "default", "name": "missing"})
+
+	samples := CapabilitySamples()[CapabilityApplyFailedCPUs]
+	assert.Equal(t, []Sample{{Labels: second, Value: 2}}, samples)
+}
+
+func TestCapabilityApplyFailedCPUsIsGauge(t *testing.T) {
+	m := NewMetricSet(nil)
+	m.AddSamples(CapabilityApplyFailedCPUs, Sample{Labels: map[string]string{"project": "default", "name": "v1", "type": "virtual-machine"}, Value: 4})
+	assert.Contains(t, m.String(), "# TYPE lxd_capability_apply_failed_cpus gauge")
+}

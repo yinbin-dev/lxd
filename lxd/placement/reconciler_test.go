@@ -80,6 +80,13 @@ func TestReconcilerMatchDevices(t *testing.T) {
 	assert.Equal(t, map[string]string{"volatile.gpu0.unmet": "", "volatile.gpu9.unmet": ""}, r.unmet)
 	assert.False(t, r.agrees())
 
+	// A claim that keeps its held units releases nothing, and gets only the units of the devices without one.
+	r = newReconciler()
+	r.target.ClaimOnly = true
+	r.matchDevices()
+	assert.Equal(t, []string{"gpu4"}, deviceNames(r.deficit.Devices))
+	assert.Empty(t, r.release)
+
 	// A claim that keeps its CPUs and needs no device agrees.
 	r = &reconciler{keepCPUs: true}
 	assert.True(t, r.agrees())

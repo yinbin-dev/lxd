@@ -39,6 +39,10 @@ type ReconcileTarget struct {
 
 	// Running is true for an instance that runs. A CPU increase cannot add a NUMA node to it.
 	Running bool
+
+	// ClaimOnly claims the units that the requirement adds, and keeps the units that it drops. The guest can use the
+	// dropped units until it applies the new config, and a later reconciliation without ClaimOnly releases them.
+	ClaimOnly bool
 }
 
 // reconciler is one reconciliation of the claims of an instance on its member with the requirement of its config.
@@ -78,7 +82,7 @@ type reconciler struct {
 // plan of the CPU claim keeps the held CPUs first. It returns the changes to the volatile.<name>.unmet keys: "true"
 // to set a key, and "" to remove it. It writes nothing when the claims already agree. The error wraps
 // ErrNoEligibleCandidate when the member cannot supply a required unit, and ErrCPUsOnNewNUMANode when a CPU increase
-// needs a NUMA node that the instance does not use.
+// needs a NUMA node that the instance does not use. With ClaimOnly, the claims keep each unit that they held.
 func ReconcileClaims(ctx context.Context, tx *db.ClusterTx, target ReconcileTarget) (map[string]string, error) {
 	if !features.IsEnabled(features.CapabilityPlacement) || target.Requirement == nil {
 		return nil, nil
@@ -178,6 +182,8 @@ func (r *reconciler) matchDevices() {
 			}
 
 			continue
+		case held && r.target.ClaimOnly:
+			continue // The device keeps its unit until the guest applies the new config.
 		case held:
 			r.release = append(r.release, device.Device)
 		case !device.Required && r.target.LocalConfig["volatile."+device.Device+".unmet"] != "":
@@ -188,7 +194,7 @@ func (r *reconciler) matchDevices() {
 	}
 
 	for name := range r.have.Devices {
-		if !wanted[name] {
+		if !wanted[name] && !r.target.ClaimOnly {
 			r.release = append(r.release, name)
 		}
 	}
@@ -271,11 +277,18 @@ func (r *reconciler) planDeficit(ctx context.Context, tx *db.ClusterTx) (*ClaimP
 	return plan, nil
 }
 
-// write writes plan, and records the unmet devices of plan.
+// write writes plan, claims again the held CPUs that the claim keeps, and records the unmet devices of plan.
 func (r *reconciler) write(ctx context.Context, tx *db.ClusterTx, plan *ClaimPlan) error {
 	err := WriteClaim(ctx, tx, plan, r.target.InstanceID)
 	if err != nil {
 		return err
+	}
+
+	if r.target.ClaimOnly && !r.keepCPUs {
+		err = r.claimDroppedCPUs(ctx, tx, plan)
+		if err != nil {
+			return err
+		}
 	}
 
 	if plan != nil {
@@ -283,6 +296,62 @@ func (r *reconciler) write(ctx context.Context, tx *db.ClusterTx, plan *ClaimPla
 			if name != "" {
 				r.unmet["volatile."+name+".unmet"] = "true"
 			}
+		}
+	}
+
+	return nil
+}
+
+// claimDroppedCPUs claims again the CPUs of the held claim that plan does not hold: its dedicated CPUs, and its shared
+// capacity on each NUMA node above the shared capacity of plan there. The CPU claim then holds the old CPUs and the new
+// CPUs together.
+func (r *reconciler) claimDroppedCPUs(ctx context.Context, tx *db.ClusterTx, plan *ClaimPlan) error {
+	var planDedicated []int64
+	planShared := map[int64]int64{}
+	if plan != nil {
+		planDedicated = plan.DedicatedCPUs
+		for _, unit := range plan.Units {
+			if unit.ResourceType == dbCluster.ResourceTypeCPUShared {
+				planShared[unit.NUMANode] += unit.Quantity
+			}
+		}
+	}
+
+	var dropped []int64
+	for _, cpu := range r.have.DedicatedCPUs {
+		if !slices.Contains(planDedicated, cpu) {
+			dropped = append(dropped, cpu)
+		}
+	}
+
+	err := dbCluster.ClaimDedicatedCPUs(ctx, tx.Tx(), r.target.Member.ID, r.target.InstanceID, dropped)
+	if err != nil {
+		return err
+	}
+
+	heldShared := map[int64]int64{}
+	for _, shared := range r.have.SharedCPUs {
+		heldShared[shared.NUMANode] += shared.Count
+	}
+
+	if len(heldShared) == 0 {
+		return nil
+	}
+
+	rows, err := dbCluster.GetNodeResourceInventory(ctx, tx.Tx(), r.target.Member.ID, dbCluster.ResourceTypeCPUShared)
+	if err != nil {
+		return err
+	}
+
+	for _, row := range rows {
+		quantity := heldShared[row.NUMANode] - planShared[row.NUMANode]
+		if quantity <= 0 {
+			continue
+		}
+
+		err := dbCluster.ClaimUnits(ctx, tx.Tx(), row.ID, quantity, r.target.InstanceID, "")
+		if err != nil {
+			return err
 		}
 	}
 

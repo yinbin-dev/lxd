@@ -245,6 +245,176 @@ func TestReconcileClaimsScaleUpNodes(t *testing.T) {
 	assert.Subset(t, claim.DedicatedCPUs, []int64{0, 1, 2, 3, 6, 7})
 }
 
+// seedClaimOnlyMember adds a member with 6 dedicated CPUs, 2 shared CPUs, and one GPU on NUMA node 0, and the
+// instances 1 and 2 on it.
+func seedClaimOnlyMember(t *testing.T, tx *db.ClusterTx, ctx context.Context) db.NodeInfo {
+	t.Helper()
+
+	id, err := tx.CreateNode("member01", "192.0.2.1")
+	require.NoError(t, err)
+
+	err = dbCluster.ReplaceNodeDeviceInventory(ctx, tx.Tx(), id, []dbCluster.InventoryRow{{
+		ResourceType: dbCluster.ResourceTypeGPUPhysical,
+		GroupKey:     "10de:2331@numa0",
+		Capacity:     1,
+		Attributes:   `{"vendor":"10de","product":"2331"}`,
+	}})
+	require.NoError(t, err)
+
+	cpus := make([]dbCluster.CPURow, 0, 8)
+	for cpu := range int64(8) {
+		pool := dbCluster.ResourceTypeCPUDedicated
+		if cpu >= 6 {
+			pool = dbCluster.ResourceTypeCPUShared
+		}
+
+		cpus = append(cpus, dbCluster.CPURow{
+			CPU:  cpu,
+			Core: cpu - cpu%2,
+			Pool: pool,
+		})
+	}
+
+	err = dbCluster.ReplaceNodeCPUClassification(ctx, tx.Tx(), id, cpus, []dbCluster.InventoryRow{{
+		ResourceType: dbCluster.ResourceTypeCPUShared,
+		GroupKey:     "numa0",
+		Capacity:     2,
+		Overcommit:   100,
+	}})
+	require.NoError(t, err)
+
+	for i := range 2 {
+		_, err = tx.Tx().ExecContext(ctx, fmt.Sprintf(`INSERT INTO instances (id, node_id, name, architecture, type, project_id, description) VALUES (%d, %d, 'c%d', 2, 0, 1, '')`, i+1, id, i+1))
+		require.NoError(t, err)
+	}
+
+	return db.NodeInfo{
+		ID:      id,
+		Name:    "member01",
+		Address: "192.0.2.1",
+	}
+}
+
+func TestReconcileClaimsClaimOnly(t *testing.T) {
+	features.EnableForTest(t, features.CapabilityPlacement)
+
+	gpu := models.DeviceRequirement{
+		Device:       "gpu0",
+		ResourceType: dbCluster.ResourceTypeGPUPhysical,
+		MIGGI:        -1,
+		MIGCI:        -1,
+		Required:     true,
+	}
+
+	type step struct {
+		requirement CapabilityRequirement
+		claimOnly   bool
+	}
+
+	tests := []struct {
+		name  string
+		steps []step
+		check func(t *testing.T, before dbCluster.InstanceClaim, afterClaimOnly dbCluster.InstanceClaim, after dbCluster.InstanceClaim)
+	}{
+		{
+			name: "An increase claims the added CPUs, and the release finds nothing to drop",
+			steps: []step{
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 2}},
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 4}, claimOnly: true},
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 4}},
+			},
+			check: func(t *testing.T, before dbCluster.InstanceClaim, afterClaimOnly dbCluster.InstanceClaim, after dbCluster.InstanceClaim) {
+				assert.Len(t, afterClaimOnly.DedicatedCPUs, 4)
+				assert.Subset(t, afterClaimOnly.DedicatedCPUs, before.DedicatedCPUs)
+				assert.ElementsMatch(t, afterClaimOnly.DedicatedCPUs, after.DedicatedCPUs)
+			},
+		},
+		{
+			name: "A decrease keeps all CPUs, and the release drops the difference",
+			steps: []step{
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 4}},
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 1}, claimOnly: true},
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 1}},
+			},
+			check: func(t *testing.T, before dbCluster.InstanceClaim, afterClaimOnly dbCluster.InstanceClaim, after dbCluster.InstanceClaim) {
+				assert.ElementsMatch(t, before.DedicatedCPUs, afterClaimOnly.DedicatedCPUs)
+				assert.Len(t, after.DedicatedCPUs, 1)
+				assert.Subset(t, before.DedicatedCPUs, after.DedicatedCPUs)
+			},
+		},
+		{
+			name: "A move from shared to dedicated holds the two pools, and the release keeps the dedicated CPUs",
+			steps: []step{
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolShared, CPUCount: 2}},
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 2}, claimOnly: true},
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 2}},
+			},
+			check: func(t *testing.T, before dbCluster.InstanceClaim, afterClaimOnly dbCluster.InstanceClaim, after dbCluster.InstanceClaim) {
+				assert.Equal(t, before.SharedCPUs, afterClaimOnly.SharedCPUs)
+				assert.Len(t, afterClaimOnly.DedicatedCPUs, 2)
+				assert.Empty(t, after.SharedCPUs)
+				assert.ElementsMatch(t, afterClaimOnly.DedicatedCPUs, after.DedicatedCPUs)
+			},
+		},
+		{
+			name: "A removed device keeps its unit, and the release drops it",
+			steps: []step{
+				{requirement: CapabilityRequirement{Devices: []models.DeviceRequirement{gpu}, CPUPool: CPUPoolDedicated, CPUCount: 2}},
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 2}, claimOnly: true},
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 2}},
+			},
+			check: func(t *testing.T, before dbCluster.InstanceClaim, afterClaimOnly dbCluster.InstanceClaim, after dbCluster.InstanceClaim) {
+				assert.Contains(t, afterClaimOnly.Devices, "gpu0")
+				assert.ElementsMatch(t, before.DedicatedCPUs, afterClaimOnly.DedicatedCPUs)
+				assert.NotContains(t, after.Devices, "gpu0")
+			},
+		},
+		{
+			name: "A config without CPUs keeps the CPUs until the release",
+			steps: []step{
+				{requirement: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 2}},
+				{requirement: CapabilityRequirement{}, claimOnly: true},
+				{requirement: CapabilityRequirement{}},
+			},
+			check: func(t *testing.T, before dbCluster.InstanceClaim, afterClaimOnly dbCluster.InstanceClaim, after dbCluster.InstanceClaim) {
+				assert.ElementsMatch(t, before.DedicatedCPUs, afterClaimOnly.DedicatedCPUs)
+				assert.Empty(t, after.DedicatedCPUs)
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			testCluster, cleanup := db.NewTestCluster(t)
+			defer cleanup()
+
+			err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+				member := seedClaimOnlyMember(t, tx, ctx)
+				claims := make([]dbCluster.InstanceClaim, 0, len(test.steps))
+				for _, s := range test.steps {
+					requirement := s.requirement
+					_, err := ReconcileClaims(ctx, tx, ReconcileTarget{
+						Member:      member,
+						InstanceID:  1,
+						Requirement: &requirement,
+						Running:     true,
+						ClaimOnly:   s.claimOnly,
+					})
+					require.NoError(t, err)
+
+					claim, err := dbCluster.GetInstanceClaim(ctx, tx.Tx(), member.ID, 1)
+					require.NoError(t, err)
+					claims = append(claims, claim)
+				}
+
+				test.check(t, claims[0], claims[1], claims[2])
+				return nil
+			})
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestReconcileClaimsDeviceSelector(t *testing.T) {
 	features.EnableForTest(t, features.CapabilityPlacement)
 

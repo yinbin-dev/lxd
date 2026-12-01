@@ -430,7 +430,8 @@ func setPlacementHold(ctx context.Context, s *state.State, hold bool) error {
 // startup. A running instance gets the claims of its config. An instance that LXD starts again keeps its claims until
 // its start, and each other instance releases them. It also releases the claims that an instance holds on other
 // members, which a move that did not finish leaves. When the member cannot supply a required unit to a running
-// instance, LXD records a warning for the instance and keeps it.
+// instance, LXD records a warning for the instance and keeps it. A running guest whose CPUs do not agree with its
+// config keeps its claims, which can hold the CPUs that the guest uses, and gets InstanceCapabilityApplyFailed.
 func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances []instance.Instance) {
 	evacuated := s.DB.Cluster.LocalNodeIsEvacuated()
 
@@ -444,11 +445,19 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 		dueToStart := !evacuated && instanceShouldAutoStart(inst)
 
 		var requirement *placement.CapabilityRequirement
+		var liveCPUs int64
+		cpusAgree := true
 		if running {
 			var err error
 			requirement, err = placement.DeriveCapabilityRequirement(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices())
 			if err != nil {
 				logger.Warn("Failed deriving the capability requirement", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
+				continue
+			}
+
+			liveCPUs, cpusAgree, err = guestCPUsAgree(inst, *requirement)
+			if err != nil {
+				logger.Warn("Failed reading the CPUs of the guest, keeping its claims", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
 				continue
 			}
 		}
@@ -460,11 +469,25 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 			}
 
 			if !running {
+				err := instance.WarningsOf(inst).ClearApplyFailed(ctx, tx)
+				if err != nil {
+					return err
+				}
+
 				if dueToStart {
 					return nil
 				}
 
 				return dbCluster.ReleaseInstanceClaims(ctx, tx.Tx(), int64(inst.ID()))
+			}
+
+			if !cpusAgree {
+				claim, err := dbCluster.GetInstanceClaim(ctx, tx.Tx(), tx.GetNodeID(), int64(inst.ID()))
+				if err != nil {
+					return err
+				}
+
+				return instance.WarningsOf(inst).EnsureApplyFailed(ctx, tx, placement.CPUsOf(claim)-liveCPUs, "The guest does not use the CPUs of its config")
 			}
 
 			member, err := tx.GetNodeByID(ctx, tx.GetNodeID())
@@ -484,6 +507,11 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 				return err
 			}
 
+			err = instance.WarningsOf(inst).ClearApplyFailed(ctx, tx)
+			if err != nil {
+				return err
+			}
+
 			if len(changes) == 0 {
 				return nil
 			}
@@ -499,4 +527,27 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 			return tx.UpsertWarningLocalNode(ctx, inst.Project().Name, entity.TypeInstance, inst.ID(), warningtype.InstanceCapabilityClaimFailed, err.Error())
 		})
 	}
+}
+
+// liveCPUCounter is an instance driver whose running guest holds its own CPU count. A VM is one. The balancer gives a
+// container its cpuset from its claim, so a container is not one.
+type liveCPUCounter interface {
+	LiveCPUCount() (int64, error)
+}
+
+// guestCPUsAgree returns the number of CPUs that the running guest of inst uses, and whether that number is the CPU
+// count of requirement. An instance without a CPU requirement, or a guest that does not hold its CPU count, agrees.
+func guestCPUsAgree(inst instance.Instance, requirement placement.CapabilityRequirement) (int64, bool, error) {
+	want := requirementCPUCount(requirement)
+	live, ok := inst.(liveCPUCounter)
+	if want == 0 || !ok {
+		return 0, true, nil
+	}
+
+	count, err := live.LiveCPUCount()
+	if err != nil {
+		return 0, false, err
+	}
+
+	return count, count == want, nil
 }

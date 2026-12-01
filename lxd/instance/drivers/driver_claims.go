@@ -38,6 +38,16 @@ func (d *common) claims() capabilityClaims {
 	return localCapabilityClaims{d: d}
 }
 
+// capabilityWarnings returns the capability warnings of the instance.
+func (d *common) capabilityWarnings() instance.CapabilityWarnings {
+	return instance.CapabilityWarnings{
+		Project: d.project.Name,
+		Name:    d.name,
+		Type:    d.dbType,
+		ID:      d.id,
+	}
+}
+
 // noCapabilityClaims is the capabilityClaims of an instance that keeps no capability claim.
 type noCapabilityClaims struct{}
 
@@ -139,6 +149,12 @@ func (c localCapabilityClaims) claimAtStart(ctx context.Context) (revert.Hook, e
 			return err
 		}
 
+		// The start applies the CPUs of the config to the guest.
+		err = c.d.capabilityWarnings().ClearApplyFailed(ctx, tx)
+		if err != nil {
+			return err
+		}
+
 		if len(changes) == 0 {
 			return nil
 		}
@@ -166,7 +182,12 @@ func (c localCapabilityClaims) claimAtStart(ctx context.Context) (revert.Hook, e
 // start or the startup reconciliation of the member corrects.
 func (c localCapabilityClaims) release() {
 	err := c.d.state.DB.Cluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
-		return dbCluster.ReleaseInstanceClaimsOnNode(ctx, tx.Tx(), int64(c.d.id), tx.GetNodeID())
+		err := dbCluster.ReleaseInstanceClaimsOnNode(ctx, tx.Tx(), int64(c.d.id), tx.GetNodeID())
+		if err != nil {
+			return err
+		}
+
+		return c.d.capabilityWarnings().ClearApplyFailed(ctx, tx)
 	})
 	if err != nil {
 		c.d.logger.Warn("Failed releasing the capability claim", logger.Ctx{"err": err})
@@ -174,9 +195,15 @@ func (c localCapabilityClaims) release() {
 }
 
 // reconcileRunning makes the capability claims of a running instance agree with its expanded config, in tx, and
-// applies the changes to the volatile.<name>.unmet keys to the local config.
+// applies the changes to the volatile.<name>.unmet keys to the local config. The live change of the guest is complete
+// at this point, so it also deletes InstanceCapabilityApplyFailed of the instance.
 func (c localCapabilityClaims) reconcileRunning(ctx context.Context, tx *db.ClusterTx) error {
 	changes, err := c.reconcile(ctx, tx, true)
+	if err != nil {
+		return err
+	}
+
+	err = c.d.capabilityWarnings().ClearApplyFailed(ctx, tx)
 	if err != nil {
 		return err
 	}

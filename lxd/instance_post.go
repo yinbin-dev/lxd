@@ -1014,6 +1014,12 @@ func instancePostClusteringMigrate(s *state.State, srcPool storagePools.Pool, sr
 				return fmt.Errorf("Failed updating cluster member to %q for instance %q: %w", newMember.Name, newInstName, err)
 			}
 
+			// The target claims for the config of the instance, so a CPU warning of the source no longer applies.
+			err = instance.WarningsOf(srcInst).ClearApplyFailedOnNode(ctx, tx, srcMember.Name)
+			if err != nil {
+				return err
+			}
+
 			// Update instance profiles only if profile changes were explicitly requested.
 			// This preserves existing profiles during internal operations like evacuation.
 			if targetProfileNames != nil {
@@ -1136,7 +1142,8 @@ func instancePostClusteringMigrateWithRemoteStorage(s *state.State, srcPool stor
 				return fmt.Errorf("Failed updating cluster member to %q for instance %q: %w", newMember.Name, finalName, err)
 			}
 
-			return nil
+			// The target claims for the config of the instance, so a CPU warning of the source no longer applies.
+			return instance.WarningsOf(srcInst).ClearApplyFailedOnNode(ctx, tx, srcInst.Location())
 		})
 		if err != nil {
 			return fmt.Errorf("Failed relinking instance database data: %w", err)

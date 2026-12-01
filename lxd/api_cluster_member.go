@@ -2263,8 +2263,22 @@ func restoreClusterMember(d *Daemon, r *http.Request, mode string) response.Resp
 		revert := revert.New()
 		defer revert.Fail()
 
+		// Placement gives the member no new instance until its local instances start again, so that they get
+		// their units back. The instances that come back from other members claim when they move.
+		err := setPlacementHold(ctx, s, true)
+		if err != nil {
+			return err
+		}
+
+		defer func() {
+			err := setPlacementHold(context.Background(), s, false)
+			if err != nil {
+				logger.Error("Failed clearing the placement hold of the member", logger.Ctx{"err": err})
+			}
+		}()
+
 		// Set node status to CREATED.
-		err := evacuateClusterSetState(s, originName, db.ClusterMemberStateCreated)
+		err = evacuateClusterSetState(s, originName, db.ClusterMemberStateCreated)
 		if err != nil {
 			return err
 		}
@@ -2303,6 +2317,11 @@ func restoreClusterMember(d *Daemon, r *http.Request, mode string) response.Resp
 				if err != nil {
 					return fmt.Errorf("Failed starting instance %q: %w", inst.Name(), err)
 				}
+			}
+
+			err = setPlacementHold(ctx, s, false)
+			if err != nil {
+				return err
 			}
 
 			// Migrate back the remote instances.

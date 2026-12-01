@@ -4085,6 +4085,14 @@ func (d *lxc) Update(ctx context.Context, args db.InstanceArgs, actionType insta
 
 	isRunning := d.IsRunning()
 
+	// A running instance cannot take a new placement unit.
+	if isRunning {
+		err = d.rejectNewDeviceUnit(addDevices)
+		if err != nil {
+			return err
+		}
+	}
+
 	// Use the device interface to apply update changes.
 	devlxdEvents, err := d.devicesUpdate(d, removeDevices, addDevices, updateDevices, oldExpandedDevices, isRunning, userRequested)
 	if err != nil {

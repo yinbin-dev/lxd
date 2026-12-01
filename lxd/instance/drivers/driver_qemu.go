@@ -6683,6 +6683,14 @@ func (d *qemu) Update(ctx context.Context, args db.InstanceArgs, actionType inst
 
 	isRunning := d.IsRunning()
 
+	// A running instance cannot take a new placement unit.
+	if isRunning {
+		err = d.rejectNewDeviceUnit(addDevices)
+		if err != nil {
+			return err
+		}
+	}
+
 	// The bitmaps of a detached volume are not kept, as the volume can be written elsewhere before
 	// it is attached again.
 	// On a stopped instance the overlay of the volume is committed and its volume metadata image

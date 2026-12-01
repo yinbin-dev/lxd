@@ -6777,8 +6777,9 @@ func (d *qemu) Update(ctx context.Context, args db.InstanceArgs, actionType inst
 				return true
 			}
 
+			// The CPU claim of a VM gives it a fixed CPU topology with no hotplug slots.
 			if key == "limits.cpu" {
-				return d.architectureSupportsCPUHotplug()
+				return d.architectureSupportsCPUHotplug() && !features.IsEnabled(features.CapabilityPlacement)
 			}
 
 			if slices.Contains(liveUpdateKeys, key) {

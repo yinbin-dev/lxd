@@ -232,6 +232,32 @@ func TestSetNodePlacementHold(t *testing.T) {
 	require.Error(t, err)
 }
 
+// A member with a placement hold is not a candidate, and its message shows the hold.
+func TestGetCandidateMembers_PlacementHold(t *testing.T) {
+	tx, cleanup := db.NewTestClusterTx(t)
+	defer cleanup()
+
+	id, err := tx.CreateNode("buzz", "1.2.3.4:666")
+	require.NoError(t, err)
+
+	err = tx.SetNodePlacementHold(context.Background(), id, true)
+	require.NoError(t, err)
+
+	members, err := tx.GetNodes(context.Background())
+	require.NoError(t, err)
+	require.Len(t, members, 2)
+
+	candidates, err := tx.GetCandidateMembers(context.Background(), members, nil, "", nil, 20*time.Second)
+	require.NoError(t, err)
+	require.Len(t, candidates, 1)
+	assert.Equal(t, "none", candidates[0].Name)
+
+	held, err := members[1].ToAPI(context.Background(), tx, db.NodeInfoArgs{OfflineThreshold: 20 * time.Second})
+	require.NoError(t, err)
+	assert.Equal(t, "Online", held.Status)
+	assert.Equal(t, "No new instances while instances start or stop", held.Message)
+}
+
 // Update the heartbeat of a node.
 func TestSetNodeHeartbeat(t *testing.T) {
 	tx, cleanup := db.NewTestClusterTx(t)

@@ -181,6 +181,10 @@ func (n NodeInfo) ToAPI(ctx context.Context, tx *ClusterTx, args NodeInfoArgs) (
 		result.Status = "Offline"
 		result.Message = fmt.Sprintf("No heartbeat for %s (%s)", time.Since(n.Heartbeat), n.Heartbeat)
 	} else {
+		if n.PlacementHold {
+			result.Message = "No new instances while instances start or stop"
+		}
+
 		for _, member := range args.Members {
 			if member.ID == n.ID {
 				continue // Skip ourselves.
@@ -1129,15 +1133,16 @@ func (c *ClusterTx) GetNodeOfflineThreshold(ctx context.Context) (time.Duration,
 	return threshold, nil
 }
 
-// GetCandidateMembers returns cluster members that are online, in created state and don't need manual targeting.
+// GetCandidateMembers returns cluster members that are online, in created state, without a placement hold and don't
+// need manual targeting.
 // It excludes members that do not support any of the targetArchitectures (if non-nil) or not in targetClusterGroup
 // (if non-empty). It also takes into account any restrictions on allowedClusterGroups (if non-nil).
 func (c *ClusterTx) GetCandidateMembers(ctx context.Context, allMembers []NodeInfo, targetArchitectures []int, targetClusterGroup string, allowedClusterGroups []string, offlineThreshold time.Duration) ([]NodeInfo, error) {
 	var candidateMembers []NodeInfo
 
 	for _, member := range allMembers {
-		// Skip pending, evacuated or offline members.
-		if member.State != ClusterMemberStateCreated || member.IsOffline(offlineThreshold) {
+		// Skip pending, evacuated, held or offline members.
+		if member.State != ClusterMemberStateCreated || member.PlacementHold || member.IsOffline(offlineThreshold) {
 			continue
 		}
 

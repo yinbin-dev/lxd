@@ -1393,34 +1393,14 @@ func instancePostClaimTarget(ctx context.Context, tx *db.ClusterTx, inst instanc
 	return instancePostWriteMoveClaim(ctx, tx, inst, plan)
 }
 
-// instancePostWriteMoveClaim writes plan for the instance, and replaces its volatile.<name>.unmet keys with the
-// preferred devices that plan does not supply. The claims on the source member stay until UpdateInstanceNode.
+// instancePostWriteMoveClaim writes plan for a running instance. The claims on the source member stay until
+// UpdateInstanceNode. The start on the target writes the volatile.<name>.unmet keys, so the source keeps its keys
+// until it stops. A stopped instance holds no claim, so its move writes nothing, and its next start claims on the
+// target.
 func instancePostWriteMoveClaim(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, plan *placement.ClaimPlan) error {
-	if plan == nil {
+	if plan == nil || !inst.IsRunning() {
 		return nil
 	}
 
-	err := placement.WriteClaim(ctx, tx, plan, int64(inst.ID()))
-	if err != nil {
-		return err
-	}
-
-	changes := map[string]string{}
-	for key := range inst.LocalConfig() {
-		if strings.HasPrefix(key, "volatile.") && strings.HasSuffix(key, ".unmet") {
-			changes[key] = ""
-		}
-	}
-
-	for device := range plan.Unmet {
-		if device != "" {
-			changes["volatile."+device+".unmet"] = "true"
-		}
-	}
-
-	if len(changes) == 0 {
-		return nil
-	}
-
-	return tx.UpdateInstanceConfig(inst.ID(), changes)
+	return placement.WriteClaim(ctx, tx, plan, int64(inst.ID()))
 }

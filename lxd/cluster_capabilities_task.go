@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -392,14 +393,43 @@ func pinDaemon(cpus []int64) error {
 	return errors.New("Failed pinning the threads of the daemon: each pass found a new thread")
 }
 
+// placementHoldChange serializes the changes of the placement hold of this member.
+var placementHoldChange struct {
+	mu          sync.Mutex
+	clearFailed bool // The last change was a clear that failed.
+}
+
 // setPlacementHold sets or clears the placement hold of this member. A set operates only with capability placement.
 // A clear operates also without it, so that a hold from a run with the preview does not stay. A clear tries again a
-// few times, because a hold that stays keeps the member out of placement.
+// few times, and the minutely task tries again a clear that failed, because a hold that stays keeps the member out of
+// placement.
 func setPlacementHold(ctx context.Context, s *state.State, hold bool) error {
+	placementHoldChange.mu.Lock()
+	defer placementHoldChange.mu.Unlock()
+
+	return changePlacementHold(ctx, s, hold)
+}
+
+// retryPlacementHoldClear clears the placement hold of this member when the last change of the hold was a clear that
+// failed.
+func retryPlacementHoldClear(ctx context.Context, s *state.State, _ time.Time) error {
+	placementHoldChange.mu.Lock()
+	defer placementHoldChange.mu.Unlock()
+
+	if !placementHoldChange.clearFailed {
+		return nil
+	}
+
+	return changePlacementHold(ctx, s, false)
+}
+
+// changePlacementHold sets or clears the placement hold of this member. The caller holds placementHoldChange.mu.
+func changePlacementHold(ctx context.Context, s *state.State, hold bool) error {
 	if s.DB.Cluster == nil || (hold && !features.IsEnabled(features.CapabilityPlacement)) {
 		return nil
 	}
 
+	placementHoldChange.clearFailed = false
 	attempts := 1
 	if !hold {
 		attempts = 5
@@ -423,6 +453,7 @@ func setPlacementHold(ctx context.Context, s *state.State, hold bool) error {
 		}
 	}
 
+	placementHoldChange.clearFailed = !hold
 	return fmt.Errorf("Failed setting the placement hold of the member to %v: %w", hold, err)
 }
 

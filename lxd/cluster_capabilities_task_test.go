@@ -1,16 +1,20 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/canonical/lxd/lxd/db"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/lxd/placement/inventory"
+	"github.com/canonical/lxd/lxd/state"
 	"github.com/canonical/lxd/shared/api"
 )
 
@@ -108,4 +112,37 @@ func TestStoredCPUClassification(t *testing.T) {
 	assert.False(t, storedCPUClassification(single, nil, inventory.CPUClassification{TopologyUsable: false}).TopologyUsable)
 	assert.True(t, storedCPUClassification(single, nil, inventory.CPUClassification{CPUs: single, TopologyUsable: true}).TopologyUsable)
 	assert.False(t, storedCPUClassification(single, nil, inventory.CPUClassification{CPUs: cpus, TopologyUsable: true}).TopologyUsable)
+}
+
+func TestRetryPlacementHoldClear(t *testing.T) {
+	cluster, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	s := &state.State{DB: &db.DB{Cluster: cluster}}
+	holdOf := func() bool {
+		var hold bool
+		err := cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+			member, err := tx.GetNodeByID(ctx, tx.GetNodeID())
+			hold = member.PlacementHold
+			return err
+		})
+		require.NoError(t, err)
+		return hold
+	}
+
+	err := cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+		return tx.SetNodePlacementHold(ctx, tx.GetNodeID(), true)
+	})
+	require.NoError(t, err)
+
+	// Without a failed clear, the retry keeps the hold.
+	require.NoError(t, retryPlacementHoldClear(ctx, s, time.Now()))
+	assert.True(t, holdOf())
+
+	// After a failed clear, the retry clears the hold.
+	placementHoldChange.clearFailed = true
+	require.NoError(t, retryPlacementHoldClear(ctx, s, time.Now()))
+	assert.False(t, holdOf())
+	assert.False(t, placementHoldChange.clearFailed)
 }

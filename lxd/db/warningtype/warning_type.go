@@ -77,6 +77,8 @@ const (
 	ResourcesCPUTopologyUnknown
 	// InstanceCapabilityClaimFailed represents an instance whose member cannot supply a required unit of its claim.
 	InstanceCapabilityClaimFailed
+	// InstanceCapabilityApplyFailed represents a running instance whose guest did not get the CPUs of its claim.
+	InstanceCapabilityApplyFailed
 )
 
 // TypeNames associates a warning code to its name.
@@ -114,6 +116,7 @@ var TypeNames = map[Type]string{
 	ResourcesCPUExcludeNotSiblingAligned:   "CPUs could not join the dedicated pool because their physical core is only partly available",
 	ResourcesCPUTopologyUnknown:            "The host reports no usable core topology",
 	InstanceCapabilityClaimFailed:          "The member cannot supply a required capability unit of the instance",
+	InstanceCapabilityApplyFailed:          "The guest of the instance does not use all CPUs of its claim",
 }
 
 // Severity returns the severity of the warning type.
@@ -184,6 +187,8 @@ func (t Type) Severity() Severity {
 	case ResourcesCPUTopologyUnknown:
 		return SeverityModerate
 	case InstanceCapabilityClaimFailed:
+		return SeverityHigh
+	case InstanceCapabilityApplyFailed:
 		return SeverityHigh
 	}
 

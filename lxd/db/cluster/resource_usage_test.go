@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/canonical/lxd/lxd/db/query"
 )
 
 func TestGetNodeResourceUsage(t *testing.T) {
@@ -109,4 +111,47 @@ func TestReleaseInstanceClaimsOffNode(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, on1)
 	assert.True(t, on2)
+}
+
+func TestReleaseInstanceClaimsOnNode(t *testing.T) {
+	db := newInventoryTestDB(t)
+	ctx := t.Context()
+
+	_, err := db.ExecContext(ctx, `INSERT INTO nodes (id, name, description, address, schema, api_extensions, arch) VALUES (2, 'n2', '', '10.0.0.2', 1, 1, 2)`)
+	require.NoError(t, err)
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	for _, nodeID := range []int64{1, 2} {
+		shared := []InventoryRow{{ResourceType: ResourceTypeCPUShared, GroupKey: "numa0", Capacity: 4, Overcommit: 100}}
+		require.NoError(t, ReplaceNodeCPUClassification(ctx, tx, nodeID, []CPURow{{CPU: 0, Pool: ResourceTypeCPUDedicated}}, shared))
+		require.NoError(t, ClaimDedicatedCPUs(ctx, tx, nodeID, 1, []int64{0}))
+
+		rows, err := GetNodeResourceInventory(ctx, tx, nodeID, ResourceTypeCPUShared)
+		require.NoError(t, err)
+		require.NoError(t, ClaimUnits(ctx, tx, rows[0].ID, 2, 1, ""))
+	}
+
+	// The instance stops on member 1, during a move to member 2. Its claim on member 1 goes, and its claim on member 2 stays.
+	require.NoError(t, ReleaseInstanceClaimsOnNode(ctx, tx, 1, 1))
+
+	on1, err := NodeHasCPUClaims(ctx, tx, 1)
+	require.NoError(t, err)
+	on2, err := NodeHasCPUClaims(ctx, tx, 2)
+	require.NoError(t, err)
+	assert.False(t, on1)
+	assert.True(t, on2)
+
+	var usageNodes []int64
+	err = query.Scan(ctx, tx, `SELECT nodes_resource_inventory.node_id FROM instance_resource_usage JOIN nodes_resource_inventory ON nodes_resource_inventory.id = instance_resource_usage.node_resource_inventory_id`, func(scan func(dest ...any) error) error {
+		var nodeID int64
+		err := scan(&nodeID)
+		usageNodes = append(usageNodes, nodeID)
+		return err
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []int64{2}, usageNodes)
 }

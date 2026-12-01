@@ -3406,7 +3406,7 @@ func (d *lxc) Snapshot(ctx context.Context, name string, expiry *time.Time, stat
 }
 
 // Restore restores a snapshot.
-func (d *lxc) Restore(ctx context.Context, sourceContainer instance.Instance, stateful bool, diskVolumesMode string, progressReporter ioprogress.ProgressReporter) error {
+func (d *lxc) Restore(ctx context.Context, sourceContainer instance.Instance, stateful bool, diskVolumesMode string, progressReporter ioprogress.ProgressReporter) (err error) {
 	if stateful {
 		return api.StatusErrorf(http.StatusBadRequest, "Stateful snapshot restore is not supported for containers")
 	}
@@ -3429,6 +3429,13 @@ func (d *lxc) Restore(ctx context.Context, sourceContainer instance.Instance, st
 		op.Done(err)
 		return err
 	}
+
+	// The stop of the restore keeps the claim for the start after it.
+	defer func() {
+		if err != nil && wasRunning {
+			d.releaseCapabilityClaimsIfStopped(d)
+		}
+	}()
 
 	// Restart the container.
 	if wasRunning {

@@ -6169,7 +6169,7 @@ func (d *qemu) Snapshot(ctx context.Context, name string, expiry *time.Time, sta
 }
 
 // Restore restores an instance snapshot.
-func (d *qemu) Restore(ctx context.Context, source instance.Instance, stateful bool, diskVolumesMode string, progressReporter ioprogress.ProgressReporter) error {
+func (d *qemu) Restore(ctx context.Context, source instance.Instance, stateful bool, diskVolumesMode string, progressReporter ioprogress.ProgressReporter) (err error) {
 	ctxMap := logger.Ctx{
 		"created":   d.creationDate,
 		"ephemeral": d.ephemeral,
@@ -6184,6 +6184,13 @@ func (d *qemu) Restore(ctx context.Context, source instance.Instance, stateful b
 		op.Done(err)
 		return err
 	}
+
+	// The stop of the restore keeps the claim for the start after it.
+	defer func() {
+		if err != nil && wasRunning {
+			d.releaseCapabilityClaimsIfStopped(d)
+		}
+	}()
 
 	d.stateful = stateful
 

@@ -93,6 +93,7 @@ type NodeInfo struct {
 	State         int               // Node state
 	Config        map[string]string // Configuration for the node
 	Groups        []string          // Cluster groups
+	PlacementHold bool              // The member gets no new instance while its instances stop or start again
 }
 
 // IsOffline returns true if the last successful heartbeat time of the node is
@@ -492,6 +493,25 @@ JOIN cluster_groups ON cluster_groups.id = nodes_cluster_groups.group_id`
 		return nil, err
 	}
 
+	// Get the nodes with a placement hold
+	nodeHolds := map[int64]bool{}
+	err = query.Scan(ctx, c.Tx(), "SELECT id FROM nodes WHERE placement_hold = 1", func(scan func(dest ...any) error) error {
+		var nodeID int64
+
+		err := scan(&nodeID)
+		if err != nil {
+			return err
+		}
+
+		nodeHolds[nodeID] = true
+
+		return nil
+	})
+	if err != nil && err.Error() != "no such column: placement_hold" {
+		// Don't fail on a missing column, we need to handle updates
+		return nil, err
+	}
+
 	// Get the node entries
 	sql = "SELECT id, name, address, description, schema, api_extensions, heartbeat, arch, state FROM nodes "
 
@@ -542,6 +562,11 @@ JOIN cluster_groups ON cluster_groups.id = nodes_cluster_groups.group_id`
 		if ok {
 			nodes[i].Groups = groups
 		}
+	}
+
+	// Add the placement holds
+	for i, node := range nodes {
+		nodes[i].PlacementHold = nodeHolds[node.ID]
 	}
 
 	config, err := cluster.GetConfig(ctx, c.Tx(), "node")
@@ -601,6 +626,26 @@ func (c *ClusterTx) SetNodePendingFlag(id int64, pending bool) error {
 
 	if n != 1 {
 		return fmt.Errorf("query updated %d rows instead of 1", n)
+	}
+
+	return nil
+}
+
+// SetNodePlacementHold sets or clears the placement hold of the node. Placement gives no new instance to a node with a
+// hold.
+func (c *ClusterTx) SetNodePlacementHold(ctx context.Context, id int64, hold bool) error {
+	result, err := c.tx.ExecContext(ctx, "UPDATE nodes SET placement_hold=? WHERE id=?", hold, id)
+	if err != nil {
+		return err
+	}
+
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+
+	if n != 1 {
+		return fmt.Errorf("Query updated %d rows instead of 1", n)
 	}
 
 	return nil

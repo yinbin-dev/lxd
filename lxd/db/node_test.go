@@ -203,6 +203,35 @@ func TestSetNodePendingFlag(t *testing.T) {
 	assert.Equal(t, id, node.ID)
 }
 
+func TestSetNodePlacementHold(t *testing.T) {
+	tx, cleanup := db.NewTestClusterTx(t)
+	defer cleanup()
+
+	id, err := tx.CreateNode("buzz", "1.2.3.4:666")
+	require.NoError(t, err)
+
+	node, err := tx.GetNodeByName(context.Background(), "buzz")
+	require.NoError(t, err)
+	assert.False(t, node.PlacementHold)
+
+	err = tx.SetNodePlacementHold(context.Background(), id, true)
+	require.NoError(t, err)
+
+	node, err = tx.GetNodeByName(context.Background(), "buzz")
+	require.NoError(t, err)
+	assert.True(t, node.PlacementHold)
+
+	err = tx.SetNodePlacementHold(context.Background(), id, false)
+	require.NoError(t, err)
+
+	node, err = tx.GetNodeByName(context.Background(), "buzz")
+	require.NoError(t, err)
+	assert.False(t, node.PlacementHold)
+
+	err = tx.SetNodePlacementHold(context.Background(), id+1, true)
+	require.Error(t, err)
+}
+
 // Update the heartbeat of a node.
 func TestSetNodeHeartbeat(t *testing.T) {
 	tx, cleanup := db.NewTestClusterTx(t)

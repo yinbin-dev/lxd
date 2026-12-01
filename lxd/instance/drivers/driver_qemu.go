@@ -731,6 +731,9 @@ func (d *qemu) onStop(ctx context.Context, target string) error {
 	_ = os.Remove(d.pidFilePath())
 	_ = os.Remove(d.monitorPath())
 
+	// The devices are stopped, so the units of the instance are free.
+	d.releaseCapabilityClaimsAtStop(op, target)
+
 	// Stop the storage for the instance.
 	err = d.unmount()
 	if err != nil && !errors.Is(err, storageDrivers.ErrInUse) {
@@ -1296,6 +1299,15 @@ func (d *qemu) start(ctx context.Context, stateful bool, op *operationlock.Insta
 
 	revert := revert.New()
 	defer revert.Fail()
+
+	// The capability claim exists before the devices start, and goes when the start fails.
+	releaseClaims, err := d.claims().claimAtStart(ctx)
+	if err != nil {
+		op.Done(err)
+		return err
+	}
+
+	revert.Add(releaseClaims)
 
 	// Rotate the log file.
 	logfile := d.LogFilePath()

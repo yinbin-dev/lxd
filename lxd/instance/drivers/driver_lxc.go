@@ -2268,6 +2268,18 @@ func (d *lxc) Start(ctx context.Context, stateful bool, progressReporter ioprogr
 		}
 	}
 
+	// The capability claim exists before the devices start, and goes when the start fails.
+	releaseClaims, err := d.claims().claimAtStart(ctx)
+	if err != nil {
+		op.Done(err)
+		return err
+	}
+
+	reverter := revert.New()
+	defer reverter.Fail()
+
+	reverter.Add(releaseClaims)
+
 	// Run the shared start code.
 	cleanupInstanceDevices, configPath, postStartHooks, err := d.startCommon(ctx, progressReporter)
 	if err != nil {
@@ -2340,11 +2352,16 @@ func (d *lxc) Start(ctx context.Context, stateful bool, progressReporter ioprogr
 	if err != nil {
 		op.Done(err) // Must come before Stop() otherwise stop will not proceed.
 
-		// Attempt to stop container.
-		_ = d.Stop(ctx, false)
+		// Attempt to stop container. A container that still runs keeps its capability claim.
+		stopErr := d.Stop(ctx, false)
+		if stopErr != nil && d.IsRunning() {
+			reverter.Success()
+		}
 
 		return err
 	}
+
+	reverter.Success()
 
 	if op.Action() == operationlock.ActionStart {
 		d.logger.Info("Started instance", ctxMap)
@@ -2927,6 +2944,9 @@ func (d *lxc) onStop(ctx context.Context, args map[string]string) error {
 
 		// Clean up devices.
 		d.cleanupDevices(false, "")
+
+		// The devices are stopped, so the units of the instance are free.
+		d.releaseCapabilityClaimsAtStop(op, target)
 
 		// Remove directory ownership (to avoid issue if uidmap is re-used)
 		// Fails on zfs when the dataset is full due to CoW

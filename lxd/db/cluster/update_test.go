@@ -1464,3 +1464,22 @@ INSERT INTO instances (id, node_id, name, architecture, type, project_id, descri
 	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM nodes_cpus").Scan(&n))
 	assert.Equal(t, 0, n)
 }
+
+func TestUpdateFromV95(t *testing.T) {
+	schema := Schema()
+	db, err := schema.ExerciseUpdate(96, func(db *sql.DB) {
+		_, err := db.Exec(`INSERT INTO nodes (id, name, description, address, schema, api_extensions, arch) VALUES (1, 'n1', '', '10.0.0.1', 1, 1, 2)`)
+		require.NoError(t, err)
+	})
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	// A member that exists before the update has no hold.
+	var hold int
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT placement_hold FROM nodes WHERE id = 1").Scan(&hold))
+	assert.Equal(t, 0, hold)
+
+	_, err = db.ExecContext(t.Context(), "UPDATE nodes SET placement_hold = 1 WHERE id = 1")
+	require.NoError(t, err)
+}

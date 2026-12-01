@@ -140,6 +140,14 @@ var updates = map[int]schema.Update{
 	93: updateFromV92,
 	94: updateFromV93,
 	95: updateFromV94,
+	96: updateFromV95,
+}
+
+// updateFromV95 adds the placement_hold column to nodes. A member with a hold gets no new instance from placement while
+// its instances stop for a host shutdown, or start again after it.
+func updateFromV95(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `ALTER TABLE nodes ADD COLUMN placement_hold INTEGER NOT NULL DEFAULT 0`)
+	return err
 }
 
 // updateFromV94 adds the nodes_cpus table, which records the topology, the pool, and the holder of each CPU of each

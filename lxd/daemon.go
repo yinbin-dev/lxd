@@ -2091,6 +2091,9 @@ func (d *Daemon) init() (err error) {
 		// Synchronize operations with the database (minutely)
 		d.tasks.Add(synchronizeOperationsTask(d.State))
 
+		// Apply again the CPUs of guests that did not get their claimed CPUs (minutely, with a backoff)
+		d.tasks.Add(retryCapabilityApplyTask(d.State))
+
 		// Refresh cluster link volatile addresses (daily).
 		d.tasks.Add(autoRefreshClusterLinkVolatileAddressesTask(d.State))
 	}

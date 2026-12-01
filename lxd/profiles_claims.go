@@ -16,8 +16,10 @@ import (
 	"github.com/canonical/lxd/lxd/instance/drivers"
 	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/placement"
+	"github.com/canonical/lxd/lxd/state"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/features"
+	"github.com/canonical/lxd/shared/logger"
 )
 
 // claimProfileChange claims in tx the units that the new config req of profile profileName adds to each running
@@ -208,6 +210,16 @@ func recordProfileApplyFailure(ctx context.Context, tx *db.ClusterTx, globalConf
 	}
 
 	return warnings.RecordApplyFailed(ctx, tx, placement.CPUsOf(claim)-requirementCPUCount(*oldRequirement), cause.Error())
+}
+
+// recordProfileApplyFailureLogged runs recordProfileApplyFailure in its own transaction, and logs a failure.
+func recordProfileApplyFailureLogged(ctx context.Context, s *state.State, inst db.InstanceArgs, newProfiles []api.Profile, cause error) {
+	err := s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+		return recordProfileApplyFailure(ctx, tx, s.GlobalConfig.Dump(), inst, newProfiles, cause)
+	})
+	if err != nil {
+		logger.Warn("Failed recording the failed CPU change of an instance", logger.Ctx{"project": inst.Project, "instance": inst.Name, "err": err})
+	}
 }
 
 // requirementCPUCount returns the number of CPUs that requirement asks for: the size of its cpuset, else its count.

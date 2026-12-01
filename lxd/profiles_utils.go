@@ -240,6 +240,7 @@ func doProfileUpdate(ctx context.Context, s *state.State, p api.Project, profile
 		err := doProfileUpdateInstance(ctx, s, inst, *projects[inst.Project])
 		if err != nil {
 			failures[&inst] = err
+			recordProfileApplyFailureLogged(ctx, s, inst, profilesWithChange(inst.Profiles, profileName, req), err)
 		}
 	}
 
@@ -272,6 +273,7 @@ func doProfileUpdateCluster(ctx context.Context, s *state.State, projectName str
 			continue // This instance does not belong to this member, skip.
 		}
 
+		newProfiles := slices.Clone(inst.Profiles)
 		for i, profile := range inst.Profiles {
 			if profile.Name == profileName {
 				// As profile has already been updated in the database by this point, overwrite the
@@ -286,6 +288,7 @@ func doProfileUpdateCluster(ctx context.Context, s *state.State, projectName str
 		err := doProfileUpdateInstance(ctx, s, inst, *projects[inst.Project])
 		if err != nil {
 			failures[&inst] = err
+			recordProfileApplyFailureLogged(ctx, s, inst, newProfiles, err)
 		}
 	}
 

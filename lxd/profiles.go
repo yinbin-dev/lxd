@@ -667,7 +667,9 @@ func profilePut(d *Daemon, r *http.Request) response.Response {
 	run := func(ctx context.Context, op *operations.Operation) error {
 		profileUpdateErr := doProfileUpdate(ctx, s, details.effectiveProject, details.profileName, profile, req)
 
-		if profileUpdateErr == nil && !clusterNotification {
+		// The other members apply a saved profile also when a local instance failed to apply it.
+		profileSaved := profileUpdateErr == nil || errors.As(profileUpdateErr, &profileInstancesError{})
+		if profileSaved && !clusterNotification {
 			// Notify all other nodes. If a node is down, it will be ignored.
 			notifier, err := cluster.NewNotifier(s, s.Endpoints.NetworkCert(), s.ServerCert(), cluster.NotifyAlive)
 			if err != nil {
@@ -840,7 +842,9 @@ func profilePatch(d *Daemon, r *http.Request) response.Response {
 	run := func(ctx context.Context, op *operations.Operation) error {
 		profileUpdateErr := doProfileUpdate(ctx, s, details.effectiveProject, details.profileName, profile, req)
 
-		if profileUpdateErr == nil && !clusterNotification {
+		// The other members apply a saved profile also when a local instance failed to apply it.
+		profileSaved := profileUpdateErr == nil || errors.As(profileUpdateErr, &profileInstancesError{})
+		if profileSaved && !clusterNotification {
 			// Notify all other nodes. If a node is down, it will be ignored.
 			notifier, err := cluster.NewNotifier(s, s.Endpoints.NetworkCert(), s.ServerCert(), cluster.NotifyAlive)
 			if err != nil {

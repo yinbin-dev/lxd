@@ -89,6 +89,17 @@ func checkProfileNICDeviceUsage(ctx context.Context, tx *db.ClusterTx, insts map
 	return nil
 }
 
+// profileInstancesError is the error of a profile change that LXD saved, and that some local instances failed to
+// apply.
+type profileInstancesError struct {
+	msg string
+}
+
+// Error returns the message of the error.
+func (e profileInstancesError) Error() string {
+	return e.msg
+}
+
 func doProfileUpdate(ctx context.Context, s *state.State, p api.Project, profileName string, profile *api.Profile, req api.ProfilePut) error {
 	// Check project limits.
 	err := s.DB.Cluster.Transaction(s.ShutdownCtx, func(ctx context.Context, tx *db.ClusterTx) error {
@@ -239,7 +250,7 @@ func doProfileUpdate(ctx context.Context, s *state.State, p api.Project, profile
 			fmt.Fprintf(&msg, " - Project: %s, Instance: %s: %v\n", inst.Project, inst.Name, err)
 		}
 
-		return errors.New(msg.String())
+		return profileInstancesError{msg: msg.String()}
 	}
 
 	return nil

@@ -166,6 +166,59 @@ func claimProfileChangeInstance(ctx context.Context, tx *db.ClusterTx, globalCon
 	return tx.UpdateInstanceConfig(inst.ID, changes)
 }
 
+// cpuKeys are the instance config keys that set the CPU claim of an instance.
+var cpuKeys = []string{"limits.cpu", "limits.cpu.pool", "limits.cpu.nodes"}
+
+// recordProfileApplyFailure records InstanceCapabilityApplyFailed in tx for the running instance inst, when its Update
+// failed with cause after a profile change to newProfiles that changed its CPU keys. The guest keeps the CPUs of its
+// old config, so the gauge shows the CPUs of the claim above that count.
+func recordProfileApplyFailure(ctx context.Context, tx *db.ClusterTx, globalConfig map[string]string, inst db.InstanceArgs, newProfiles []api.Profile, cause error) error {
+	if !features.IsEnabled(features.CapabilityPlacement) || inst.Config["volatile.last_state.power"] != instance.PowerStateRunning {
+		return nil
+	}
+
+	oldConfig := instancetype.ExpandInstanceConfig(globalConfig, inst.Config, inst.Profiles)
+	newConfig := instancetype.ExpandInstanceConfig(globalConfig, inst.Config, newProfiles)
+	changed := false
+	for _, key := range cpuKeys {
+		if oldConfig[key] != newConfig[key] {
+			changed = true
+		}
+	}
+
+	if !changed {
+		return nil
+	}
+
+	oldRequirement, err := placement.DeriveCapabilityRequirement(inst.Type, oldConfig, nil)
+	if err != nil {
+		return err
+	}
+
+	claim, err := dbCluster.GetInstanceClaim(ctx, tx.Tx(), tx.GetNodeID(), int64(inst.ID))
+	if err != nil {
+		return err
+	}
+
+	warnings := instance.CapabilityWarnings{
+		Project: inst.Project,
+		Name:    inst.Name,
+		Type:    inst.Type,
+		ID:      inst.ID,
+	}
+
+	return warnings.RecordApplyFailed(ctx, tx, placement.CPUsOf(claim)-requirementCPUCount(*oldRequirement), cause.Error())
+}
+
+// requirementCPUCount returns the number of CPUs that requirement asks for: the size of its cpuset, else its count.
+func requirementCPUCount(requirement placement.CapabilityRequirement) int64 {
+	if len(requirement.CPUSet) > 0 {
+		return int64(len(requirement.CPUSet))
+	}
+
+	return requirement.CPUCount
+}
+
 // profilesWithChange returns a copy of profiles where profile profileName has the config and the devices of req.
 func profilesWithChange(profiles []api.Profile, profileName string, req api.ProfilePut) []api.Profile {
 	newProfiles := slices.Clone(profiles)

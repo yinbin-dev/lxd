@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	deviceConfig "github.com/canonical/lxd/lxd/device/config"
 	"github.com/canonical/lxd/lxd/instance"
 	"github.com/canonical/lxd/lxd/instance/instancetype"
+	"github.com/canonical/lxd/lxd/metrics"
 	"github.com/canonical/lxd/lxd/placement"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/features"
@@ -404,4 +406,70 @@ func TestCheckNewDeviceUnits(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+func TestRecordProfileApplyFailure(t *testing.T) {
+	features.EnableForTest(t, features.CapabilityPlacement)
+
+	oldProfile := api.Profile{
+		Name:   "p1",
+		Config: map[string]string{"limits.cpu": "2", "limits.cpu.pool": "dedicated"},
+	}
+
+	newProfile := api.Profile{
+		Name:   "p1",
+		Config: map[string]string{"limits.cpu": "4", "limits.cpu.pool": "dedicated"},
+	}
+
+	clusterDB, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	err := clusterDB.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		_, err := tx.Tx().ExecContext(ctx, `INSERT INTO instances (id, node_id, name, architecture, type, project_id, description) VALUES (1, 1, 'c1', 2, 0, 1, '')`)
+		require.NoError(t, err)
+
+		// The instance holds the 4 CPUs of the new config, and its guest keeps the 2 CPUs of the old config.
+		_, err = tx.Tx().ExecContext(ctx, `INSERT INTO nodes_cpus (node_id, cpu, core, l2_domain, cache_domain, numa_node, resource_type_id, instance_id) VALUES (1, 0, 0, 0, 0, 0, ?, 1), (1, 1, 0, 0, 0, 0, ?, 1), (1, 2, 2, 2, 0, 0, ?, 1), (1, 3, 2, 2, 0, 0, ?, 1)`, dbCluster.ResourceTypeCPUDedicated, dbCluster.ResourceTypeCPUDedicated, dbCluster.ResourceTypeCPUDedicated, dbCluster.ResourceTypeCPUDedicated)
+		require.NoError(t, err)
+
+		inst := db.InstanceArgs{
+			ID:       1,
+			Type:     instancetype.Container,
+			Project:  api.ProjectDefaultName,
+			Name:     "c1",
+			Config:   map[string]string{"volatile.last_state.power": instance.PowerStateRunning},
+			Profiles: []api.Profile{oldProfile},
+		}
+
+		gauge := func() []metrics.Sample {
+			var samples []metrics.Sample
+			for _, sample := range metrics.CapabilitySamples()[metrics.CapabilityApplyFailedCPUs] {
+				if sample.Labels["name"] == "c1" {
+					samples = append(samples, sample)
+				}
+			}
+
+			return samples
+		}
+
+		// A change without CPU keys records nothing.
+		err = recordProfileApplyFailure(ctx, tx, nil, inst, []api.Profile{oldProfile}, errors.New("Failed"))
+		require.NoError(t, err)
+		assert.Empty(t, gauge())
+
+		// A stopped instance records nothing.
+		stopped := inst
+		stopped.Config = map[string]string{}
+		err = recordProfileApplyFailure(ctx, tx, nil, stopped, []api.Profile{newProfile}, errors.New("Failed"))
+		require.NoError(t, err)
+		assert.Empty(t, gauge())
+
+		// A CPU change records the 2 CPUs that the guest does not use.
+		err = recordProfileApplyFailure(ctx, tx, nil, inst, []api.Profile{newProfile}, errors.New("Failed updating cpu limit"))
+		require.NoError(t, err)
+		require.Len(t, gauge(), 1)
+		assert.Equal(t, float64(2), gauge()[0].Value)
+		return nil
+	})
+	require.NoError(t, err)
 }

@@ -79,6 +79,11 @@ func PickCPUs(slots []CPUSlot, count int, leastLoad bool) []int64 {
 	return models.PickCPUs(slots, count, leastLoad)
 }
 
+// CPUsOf returns the CPUs of claim in the two pools: its dedicated CPUs and its shared capacity.
+func CPUsOf(claim dbCluster.InstanceClaim) int64 {
+	return models.CPUsOf(claim)
+}
+
 // CPU pools that PoolOf returns.
 const (
 	CPUPoolShared    = models.CPUPoolShared

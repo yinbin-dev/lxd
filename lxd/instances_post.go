@@ -1939,16 +1939,22 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
 				clusterGroup = targetGroupName
 			}
 
-			// The row records each preferred device that gets no unit, and the claim follows the row.
-			req.Config = instancesPostRecordUnmet(req.Config, claimPlan)
+			// An instance holds a claim only while it runs. Thus, only a request that starts the instance claims here,
+			// and the row records each preferred device that gets no unit. The start keeps the claim.
+			if req.Start {
+				req.Config = instancesPostRecordUnmet(req.Config, claimPlan)
+			}
+
 			createReq, err = instancesPostCreateRecord(ctx, s, tx, createInput, sourceImage, targetMemberInfo, clusterGroup)
 			if err != nil {
 				return err
 			}
 
-			err = placement.WriteClaim(ctx, tx, claimPlan, int64(createReq.ID))
-			if err != nil {
-				return err
+			if req.Start {
+				err = placement.WriteClaim(ctx, tx, claimPlan, int64(createReq.ID))
+				if err != nil {
+					return err
+				}
 			}
 		}
 

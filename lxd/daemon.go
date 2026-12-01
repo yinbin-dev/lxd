@@ -2103,13 +2103,28 @@ func (d *Daemon) init() (err error) {
 	// Some background tasks might do HTTP requests which are best done once the user agent is fully configured.
 	d.tasks.Start(d.shutdownCtx)
 
-	// Make the capability claims of the instances of this member agree with their run state.
-	if features.IsEnabled(features.CapabilityPlacement) && !d.os.MockMode {
+	// Make the capability claims of the instances of this member agree with their run state. Placement gives the
+	// member no new instance until its instances start again, so that they get their units back.
+	claimsFollowRunState := features.IsEnabled(features.CapabilityPlacement) && !d.os.MockMode
+	if claimsFollowRunState {
+		err = setPlacementHold(d.shutdownCtx, d.State(), true)
+		if err != nil {
+			logger.Warn("Failed holding new placements during the autostart", logger.Ctx{"err": err})
+		}
+
 		reconcileLocalInstanceClaims(d.shutdownCtx, d.State(), instances)
 	}
 
 	// Restore instances
 	instancesStart(d.shutdownCtx, d.State(), instances)
+
+	// Clear the hold also without capability placement, so that a hold from a run with the preview does not stay.
+	if !d.os.MockMode {
+		err = setPlacementHold(d.shutdownCtx, d.State(), false)
+		if err != nil {
+			logger.Error("Failed clearing the placement hold of the member", logger.Ctx{"err": err})
+		}
+	}
 
 	// Re-balance in case things changed while LXD was down
 	deviceTaskBalance(d.State())
@@ -2311,6 +2326,15 @@ func (d *Daemon) Stop(ctx context.Context, sig os.Signal) error {
 	if sig == unix.SIGPWR || sig == unix.SIGTERM {
 		// Full shutdown requested.
 		if sig == unix.SIGPWR {
+			// Placement gives this member no new instance while its instances stop. They keep their claims until
+			// their autostart.
+			if !d.os.MockMode {
+				err := setPlacementHold(context.Background(), s, true)
+				if err != nil {
+					logger.Warn("Failed holding new placements during the shutdown", logger.Ctx{"err": err})
+				}
+			}
+
 			{
 				logger.Debug("Shutting down instances")
 				var instOperationWaitCtx context.Context

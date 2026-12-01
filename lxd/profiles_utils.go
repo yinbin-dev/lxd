@@ -166,6 +166,12 @@ func doProfileUpdate(ctx context.Context, s *state.State, p api.Project, profile
 			return err
 		}
 
+		// Claim the units that the change adds to the running instances, or reject the full change.
+		err = claimProfileChange(ctx, tx, s.GlobalConfig.Dump(), insts, profileName, req)
+		if err != nil {
+			return err
+		}
+
 		// Update the database.
 		devices, err := cluster.APIToDevices(req.Devices)
 		if err != nil {

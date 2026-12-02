@@ -688,14 +688,14 @@ func (d *common) restartCommon(ctx context.Context, inst instance.Instance, time
 	// Setup a new operation for the start phase.
 	op, err = operationlock.Create(d.Project().Name, d.Name(), operationlock.ActionRestart, true, true)
 	if err != nil {
-		d.releaseCapabilityClaimsIfStopped(inst)
+		d.holdCapabilityClaimsIfStopped(inst)
 		return fmt.Errorf("Create restart (for start) operation: %w", err)
 	}
 
 	err = inst.Start(ctx, false, progressReporter)
 	if err != nil {
 		op.Done(err)
-		d.releaseCapabilityClaimsIfStopped(inst)
+		d.holdCapabilityClaimsIfStopped(inst)
 		return err
 	}
 
@@ -1486,18 +1486,8 @@ func (d *common) restoreCommon(ctx context.Context, inst instance.Instance, sour
 		// Refresh the operation as that one is now complete.
 		op, err = operationlock.Create(d.Project().Name, d.Name(), operationlock.ActionRestore, false, false)
 		if err != nil {
-			d.releaseCapabilityClaimsIfStopped(inst)
 			return false, nil, fmt.Errorf("Failed creating instance restore operation: %w", err)
 		}
-	}
-
-	if wasRunning {
-		// The stop keeps the claim for the start after the restore.
-		defer func() {
-			if err != nil {
-				d.releaseCapabilityClaimsIfStopped(inst)
-			}
-		}()
 	}
 
 	// Remove "volatile.attached_volumes" from instance config (only needed for multi-volume snapshot restore).

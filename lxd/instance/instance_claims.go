@@ -3,14 +3,17 @@ package instance
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/canonical/lxd/lxd/db"
+	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/lxd/placement"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/features"
 )
 
-// InstanceClaims is the capability claim of one instance on one member, in one transaction.
+// InstanceClaims is the capability claim of one instance on one member, with the claim hold of the instance, in one
+// transaction.
 type InstanceClaims struct {
 	tx         *db.ClusterTx
 	memberID   int64
@@ -93,6 +96,42 @@ func (c InstanceClaims) Reconcile(ctx context.Context, subject ClaimSubject, int
 	return changes, nil
 }
 
+// HeldSince returns the time at which the claim hold of the instance started, and false when the instance has no
+// claim hold.
+func (c InstanceClaims) HeldSince(ctx context.Context) (time.Time, bool, error) {
+	return dbCluster.GetInstanceClaimHold(ctx, c.tx.Tx(), c.instanceID)
+}
+
+// Hold keeps the claim of the stopped instance with a claim hold that starts at since. An instance without a claim on
+// the member has no claim hold.
+func (c InstanceClaims) Hold(ctx context.Context, since time.Time) error {
+	claimed, err := c.claimed(ctx)
+	if err != nil {
+		return err
+	}
+
+	if !claimed {
+		return c.EndHold(ctx)
+	}
+
+	return dbCluster.SetInstanceClaimHold(ctx, c.tx.Tx(), c.instanceID, since)
+}
+
+// EndHold deletes the claim hold of the instance. The instance keeps its claim.
+func (c InstanceClaims) EndHold(ctx context.Context) error {
+	return dbCluster.DeleteInstanceClaimHold(ctx, c.tx.Tx(), c.instanceID)
+}
+
+// Release releases the claim of the instance on the member, and deletes the claim hold of the instance.
+func (c InstanceClaims) Release(ctx context.Context) error {
+	err := dbCluster.ReleaseInstanceClaimsOnNode(ctx, c.tx.Tx(), c.instanceID, c.memberID)
+	if err != nil {
+		return err
+	}
+
+	return c.EndHold(ctx)
+}
+
 // memberRow returns the row of the member: the row that ClaimsOn received, or the row in tx.
 func (c InstanceClaims) memberRow(ctx context.Context) (db.NodeInfo, error) {
 	if c.member != nil {
@@ -100,4 +139,14 @@ func (c InstanceClaims) memberRow(ctx context.Context) (db.NodeInfo, error) {
 	}
 
 	return c.tx.GetNodeByID(ctx, c.memberID)
+}
+
+// claimed reports whether the instance holds a claim on the member.
+func (c InstanceClaims) claimed(ctx context.Context) (bool, error) {
+	claim, err := dbCluster.GetInstanceClaim(ctx, c.tx.Tx(), c.memberID, c.instanceID)
+	if err != nil {
+		return false, err
+	}
+
+	return !claim.IsEmpty(), nil
 }

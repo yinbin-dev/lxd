@@ -2945,8 +2945,13 @@ func (d *lxc) onStop(ctx context.Context, args map[string]string) error {
 		// Clean up devices.
 		d.cleanupDevices(false, "")
 
-		// The devices are stopped, so the units of the instance are free.
-		d.releaseCapabilityClaimsAtStop(op, target)
+		// The devices are stopped, so the claim of the instance gets its hold, or goes.
+		d.holdCapabilityClaimsAtStop(op, target)
+
+		// A reboot keeps the claim over its stop, so the claim gets its hold when the instance does not start again.
+		if target == "reboot" {
+			defer d.holdCapabilityClaimsIfStopped(d)
+		}
 
 		// Remove directory ownership (to avoid issue if uidmap is re-used)
 		// Fails on zfs when the dataset is full due to CoW
@@ -3444,18 +3449,19 @@ func (d *lxc) Restore(ctx context.Context, sourceContainer instance.Instance, st
 	// This is required so we can actually unmount the container and restore its rootfs.
 	d.StopForkFile(false)
 
+	// The stop of the restore keeps the claim for the start after it, so a failed restore holds the claim.
+	running := d.IsRunning()
+	defer func() {
+		if err != nil && running {
+			d.holdCapabilityClaimsIfStopped(d)
+		}
+	}()
+
 	wasRunning, op, err := d.restoreCommon(ctx, d, sourceContainer, diskVolumesMode, progressReporter)
 	if err != nil {
 		op.Done(err)
 		return err
 	}
-
-	// The stop of the restore keeps the claim for the start after it.
-	defer func() {
-		if err != nil && wasRunning {
-			d.releaseCapabilityClaimsIfStopped(d)
-		}
-	}()
 
 	// Restart the container.
 	if wasRunning {

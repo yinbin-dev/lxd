@@ -3,6 +3,7 @@ package drivers
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,7 +18,7 @@ func TestClaims(t *testing.T) {
 	hook, err := snapshot.claims().claimAtStart(context.Background())
 	require.NoError(t, err)
 	hook()
-	snapshot.claims().release()
+	snapshot.claims().hold(time.Now())
 	require.NoError(t, snapshot.claims().reconcileRunning(context.Background(), nil))
 
 	// An instance keeps a claim only while the capability_placement preview is on.

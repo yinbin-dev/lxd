@@ -2,9 +2,9 @@ package drivers
 
 import (
 	"context"
+	"time"
 
 	"github.com/canonical/lxd/lxd/db"
-	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/lxd/instance"
 	"github.com/canonical/lxd/lxd/instance/operationlock"
 	"github.com/canonical/lxd/lxd/placement"
@@ -16,11 +16,11 @@ import (
 // capabilityClaims keeps the capability claim of an instance on this member in step with its config and its run state.
 type capabilityClaims interface {
 	// claimAtStart makes the claim agree with the expanded config before the devices start, and returns the hook that
-	// releases the claim.
+	// holds the claim again.
 	claimAtStart(ctx context.Context) (revert.Hook, error)
 
-	// release releases the claim of the stopped instance.
-	release()
+	// hold keeps the claim of the stopped instance with a claim hold that started at heldSince.
+	hold(heldSince time.Time)
 
 	// reconcileRunning makes the claim of the running instance agree with its expanded config in tx.
 	reconcileRunning(ctx context.Context, tx *db.ClusterTx) error
@@ -54,8 +54,8 @@ func (noCapabilityClaims) claimAtStart(context.Context) (revert.Hook, error) {
 	return func() {}, nil
 }
 
-// release does nothing.
-func (noCapabilityClaims) release() {}
+// hold does nothing.
+func (noCapabilityClaims) hold(time.Time) {}
 
 // reconcileRunning does nothing.
 func (noCapabilityClaims) reconcileRunning(context.Context, *db.ClusterTx) error {
@@ -89,12 +89,26 @@ func (c localCapabilityClaims) reconcile(ctx context.Context, tx *db.ClusterTx, 
 }
 
 // claimAtStart makes the capability claim of the instance agree with its expanded config before its devices start,
-// and records the volatile.<name>.unmet keys of the claim. The returned hook releases the claim on this member.
+// records the volatile.<name>.unmet keys of the claim, and ends the claim hold of the instance. The returned hook holds
+// the claim again, with the hold that the instance had before the start, or with a new hold.
 func (c localCapabilityClaims) claimAtStart(ctx context.Context) (revert.Hook, error) {
 	var changes map[string]string
+	var heldSince time.Time
+	var held bool
 	err := c.d.state.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
 		var err error
+		heldSince, held, err = c.of(tx).HeldSince(ctx)
+		if err != nil {
+			return err
+		}
+
 		changes, err = c.reconcile(ctx, tx, false)
+		if err != nil {
+			return err
+		}
+
+		// The instance runs with its claim, so the claim has no hold.
+		err = c.of(tx).EndHold(ctx)
 		if err != nil {
 			return err
 		}
@@ -116,14 +130,20 @@ func (c localCapabilityClaims) claimAtStart(ctx context.Context) (revert.Hook, e
 		}
 	}
 
-	return c.release, nil
+	return func() {
+		if !held {
+			heldSince = time.Now()
+		}
+
+		c.hold(heldSince)
+	}, nil
 }
 
-// release releases the capability claim of the instance on this member. A failure leaves the claim, which the next
-// start or the startup reconciliation of the member corrects.
+// release releases the capability claim of the instance on this member, and deletes its claim hold. A failure leaves
+// the claim, which the next start, the hold expiry, or the startup reconciliation of the member corrects.
 func (c localCapabilityClaims) release() {
 	err := c.d.state.DB.Cluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
-		err := dbCluster.ReleaseInstanceClaimsOnNode(ctx, tx.Tx(), int64(c.d.id), tx.GetNodeID())
+		err := c.of(tx).Release(ctx)
 		if err != nil {
 			return err
 		}
@@ -132,6 +152,37 @@ func (c localCapabilityClaims) release() {
 	})
 	if err != nil {
 		c.d.logger.Warn("Failed releasing the capability claim", logger.Ctx{"err": err})
+	}
+}
+
+// holdPolicy returns the claim hold policy of instances.placement.claim.expiry.
+func (c localCapabilityClaims) holdPolicy() placement.HoldPolicy {
+	if c.d.state.GlobalConfig == nil {
+		return placement.NewHoldPolicy("")
+	}
+
+	return placement.NewHoldPolicy(c.d.state.GlobalConfig.PlacementClaimExpiry())
+}
+
+// hold keeps the capability claim of the stopped instance on this member, with a claim hold that started at
+// heldSince. It releases the claim when instances.placement.claim.expiry turns the hold off. A failure leaves the
+// claim, which the next start, the hold expiry, or the startup reconciliation of the member corrects.
+func (c localCapabilityClaims) hold(heldSince time.Time) {
+	if !c.holdPolicy().On() {
+		c.release()
+		return
+	}
+
+	err := c.d.state.DB.Cluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		err := c.of(tx).Hold(ctx, heldSince)
+		if err != nil {
+			return err
+		}
+
+		return c.d.capabilityWarnings().Clear(ctx, tx)
+	})
+	if err != nil {
+		c.d.logger.Warn("Failed holding the capability claim", logger.Ctx{"err": err})
 	}
 }
 
@@ -160,20 +211,21 @@ func (c localCapabilityClaims) reconcileRunning(ctx context.Context, tx *db.Clus
 	return nil
 }
 
-// releaseCapabilityClaimsIfStopped releases the capability claim of inst when it does not run. A restart or a restore
-// keeps the claim over its stop, so a failure before the start leaves a stopped instance with a claim.
-func (d *common) releaseCapabilityClaimsIfStopped(inst instance.Instance) {
+// holdCapabilityClaimsIfStopped holds the capability claim of inst when it does not run. A restart or a restore keeps
+// the claim over its stop, so a failure before the start leaves a stopped instance with a claim.
+func (d *common) holdCapabilityClaimsIfStopped(inst instance.Instance) {
 	if inst.IsRunning() {
 		return
 	}
 
-	d.claims().release()
+	d.claims().hold(time.Now())
 }
 
-// releaseCapabilityClaimsAtStop releases the capability claim of the instance after its devices stop. A reboot, a
-// restart, and a restore start the instance again, and a host shutdown keeps the claims until the autostart. Thus,
-// these stops keep the claim.
-func (d *common) releaseCapabilityClaimsAtStop(op *operationlock.InstanceOperation, target string) {
+// holdCapabilityClaimsAtStop holds the capability claim of the instance after its devices stop. A reboot, a restart,
+// and a restore start the instance again, so these stops keep the claim without a hold. A host shutdown keeps the claim
+// until the autostart, and the startup reconciliation of the member holds the claim of each instance that does not
+// start again.
+func (d *common) holdCapabilityClaimsAtStop(op *operationlock.InstanceOperation, target string) {
 	if target == "reboot" || op.ActionMatch(operationlock.ActionRestart, operationlock.ActionRestore) {
 		return
 	}
@@ -182,5 +234,5 @@ func (d *common) releaseCapabilityClaimsAtStop(op *operationlock.InstanceOperati
 		return
 	}
 
-	d.claims().release()
+	d.claims().hold(time.Now())
 }

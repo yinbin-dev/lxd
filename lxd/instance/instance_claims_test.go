@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -105,4 +106,71 @@ func TestInstanceClaimsOn(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
+}
+
+// seedGPUClaim gives instance 1 the GPU of member, and returns the claims of instance 1 and of instance 2 on member.
+func seedGPUClaim(t *testing.T, ctx context.Context, tx *db.ClusterTx, member db.NodeInfo) (claimed InstanceClaims, unclaimed InstanceClaims) {
+	t.Helper()
+
+	rows, err := dbCluster.GetNodeResourceInventory(ctx, tx.Tx(), member.ID, dbCluster.ResourceTypeGPUPhysical)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.NoError(t, dbCluster.ClaimUnits(ctx, tx.Tx(), rows[0].ID, 1, 1, "gpu0"))
+
+	return ClaimsOf(tx, member.ID, 1), ClaimsOf(tx, member.ID, 2)
+}
+
+func TestInstanceClaimsHold(t *testing.T) {
+	testCluster, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	since := time.Date(2026, time.December, 2, 10, 0, 0, 0, time.UTC)
+	err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		claimed, unclaimed := seedGPUClaim(t, ctx, tx, seedGPUMember(t, ctx, tx))
+
+		// An instance with a claim gets a hold, and a new hold replaces it.
+		require.NoError(t, claimed.Hold(ctx, since))
+		heldSince, held, err := claimed.HeldSince(ctx)
+		require.NoError(t, err)
+		assert.True(t, held)
+		assert.True(t, since.Equal(heldSince))
+		later := since.Add(time.Hour)
+		require.NoError(t, claimed.Hold(ctx, later))
+		heldSince, _, err = claimed.HeldSince(ctx)
+		require.NoError(t, err)
+		assert.True(t, later.Equal(heldSince))
+
+		// An instance without a claim gets no hold, and loses the hold that it had.
+		require.NoError(t, dbCluster.SetInstanceClaimHold(ctx, tx.Tx(), 2, since))
+		require.NoError(t, unclaimed.Hold(ctx, since))
+		_, held, err = unclaimed.HeldSince(ctx)
+		require.NoError(t, err)
+		assert.False(t, held)
+
+		// The end of the hold keeps the claim.
+		require.NoError(t, claimed.EndHold(ctx))
+		_, held, err = claimed.HeldSince(ctx)
+		require.NoError(t, err)
+		assert.False(t, held)
+		assert.True(t, mustClaimed(t, ctx, claimed))
+
+		// A release drops the claim and the hold.
+		require.NoError(t, claimed.Hold(ctx, since))
+		require.NoError(t, claimed.Release(ctx))
+		_, held, err = claimed.HeldSince(ctx)
+		require.NoError(t, err)
+		assert.False(t, held)
+		assert.False(t, mustClaimed(t, ctx, claimed))
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+// mustClaimed reports whether the instance of claims holds a claim on its member.
+func mustClaimed(t *testing.T, ctx context.Context, claims InstanceClaims) bool {
+	t.Helper()
+
+	claimed, err := claims.claimed(ctx)
+	require.NoError(t, err)
+	return claimed
 }

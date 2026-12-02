@@ -79,6 +79,8 @@ const (
 	InstanceCapabilityClaimFailed
 	// InstanceCapabilityApplyFailed represents a running instance whose guest did not get the CPUs of its claim.
 	InstanceCapabilityApplyFailed
+	// InstanceMoveIncomplete represents a guest that runs on a member that its instance row does not name.
+	InstanceMoveIncomplete
 )
 
 // TypeNames associates a warning code to its name.
@@ -117,6 +119,7 @@ var TypeNames = map[Type]string{
 	ResourcesCPUTopologyUnknown:            "The host reports no usable core topology",
 	InstanceCapabilityClaimFailed:          "The member cannot supply a required capability unit of the instance",
 	InstanceCapabilityApplyFailed:          "The guest of the instance does not use all CPUs of its claim",
+	InstanceMoveIncomplete:                 "The guest of the instance runs on a member that its instance row does not name",
 }
 
 // Severity returns the severity of the warning type.
@@ -189,6 +192,8 @@ func (t Type) Severity() Severity {
 	case InstanceCapabilityClaimFailed:
 		return SeverityHigh
 	case InstanceCapabilityApplyFailed:
+		return SeverityHigh
+	case InstanceMoveIncomplete:
 		return SeverityHigh
 	}
 

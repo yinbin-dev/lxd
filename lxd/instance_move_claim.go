@@ -145,7 +145,7 @@ func moveTargetSubject(instanceType instancetype.Type, expandedConfig map[string
 	return subject
 }
 
-// scheduleMoveClaim writes an InstanceMoveClaim record for the move of the running instance inst from member source
+// scheduleMoveClaim writes an InstanceMoveClaim record for the move of instance inst from member source
 // to member target, and the claim of subject on target, in one transaction. The record finishes when the function
 // that moveClaims.Start returned for the instance runs. It returns the operation of the record. It fails when the instance
 // still holds the claims of an earlier move on a member other than source, or when a different record of the instance is

@@ -1194,6 +1194,7 @@ func migrateInstance(ctx context.Context, s *state.State, inst instance.Instance
 
 	var err error
 	var srcMember, newMember db.NodeInfo
+	var claimHeld bool
 
 	// If the source member is online then get its address so we can connect to it and see if the
 	// instance is running later.
@@ -1208,16 +1209,45 @@ func migrateInstance(ctx context.Context, s *state.State, inst instance.Instance
 			return fmt.Errorf("Failed loading new cluster member for instance: %w", err)
 		}
 
-		return nil
+		_, claimHeld, err = instance.ClaimsOf(tx, srcMember.ID, int64(inst.ID())).HeldSince(ctx)
+		return err
 	})
 	if err != nil {
 		return err
 	}
 
-	// A running instance claims on the target at the start of the move step, with its config after the move. A
-	// durable record of the move keeps the claim until the move ends. After a failed or stopped move, the target
-	// releases the claim when no process of the instance runs there.
-	if features.IsEnabled(features.CapabilityPlacement) && inst.IsRunning() {
+	// Retrieve storage pool of the source instance.
+	srcPool, err := storagePools.LoadByInstance(s, inst)
+	if err != nil {
+		return fmt.Errorf("Failed loading instance storage pool: %w", err)
+	}
+
+	var f func(ctx context.Context, op *operations.Operation) error
+
+	// Only use instancePostClusteringMigrateWithRemoteStorage when source member is offline and storage location is remote.
+	if srcMember.Name != s.ServerName && srcMember.IsOffline(s.GlobalConfig.OfflineThreshold()) && srcPool.Driver().Info().Remote {
+		newInstName := req.Name
+		if targetArgs != nil && targetArgs.Name != "" {
+			newInstName = targetArgs.Name
+		}
+
+		if newInstName == "" {
+			newInstName = inst.Name()
+		}
+
+		f, err = instancePostClusteringMigrateWithRemoteStorage(s, srcPool, inst, newInstName, newMember, targetGroupName)
+	} else {
+		f, err = instancePostClusteringMigrate(s, srcPool, inst, req, targetArgs, srcMember, newMember, targetGroupName)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	// A running instance, and a stopped instance with a claim hold, claim on the target at the start of the move step,
+	// with the config after the move. A durable record of the move keeps the claim until the move ends. After a failed
+	// or stopped move, the target releases the claim when no process of the instance runs there.
+	if features.IsEnabled(features.CapabilityPlacement) && (inst.IsRunning() || claimHeld) {
 		subject := moveTargetSubject(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices(), s.GlobalConfig.Dump(), targetArgs)
 		endMove := moveClaims.Start(inst.ID())
 		moveOp, err := scheduleMoveClaim(s, inst, srcMember, newMember, subject)
@@ -1235,36 +1265,6 @@ func migrateInstance(ctx context.Context, s *state.State, inst instance.Instance
 				logger.Warn("Failed waiting for the move claim record", logger.Ctx{"instance": inst.Name(), "err": waitErr})
 			}
 		}()
-	}
-
-	// Retrieve storage pool of the source instance.
-	srcPool, err := storagePools.LoadByInstance(s, inst)
-	if err != nil {
-		return fmt.Errorf("Failed loading instance storage pool: %w", err)
-	}
-
-	// Only use instancePostClusteringMigrateWithRemoteStorage when source member is offline and storage location is remote.
-	if srcMember.Name != s.ServerName && srcMember.IsOffline(s.GlobalConfig.OfflineThreshold()) && srcPool.Driver().Info().Remote {
-		newInstName := req.Name
-		if targetArgs != nil && targetArgs.Name != "" {
-			newInstName = targetArgs.Name
-		}
-
-		if newInstName == "" {
-			newInstName = inst.Name()
-		}
-
-		f, err := instancePostClusteringMigrateWithRemoteStorage(s, srcPool, inst, newInstName, newMember, targetGroupName)
-		if err != nil {
-			return err
-		}
-
-		return f(ctx, op)
-	}
-
-	f, err := instancePostClusteringMigrate(s, srcPool, inst, req, targetArgs, srcMember, newMember, targetGroupName)
-	if err != nil {
-		return err
 	}
 
 	return f(ctx, op)
@@ -1403,13 +1403,17 @@ func instancePostPlaceMove(ctx context.Context, tx *db.ClusterTx, inst instance.
 	return target, nil
 }
 
-// instancePostClaimTarget writes the claim of subject on target, the member of the move of the running instance inst.
-// The claims on the source member stay until UpdateInstanceNode. The start on the target writes the
-// volatile.<name>.unmet keys, so the source keeps its keys until it stops. A stopped instance holds no claim, so its
-// move writes nothing, and its next start claims on the target.
+// instancePostClaimTarget writes the claim of subject on target, the member of the move of inst, when inst runs or
+// has a claim hold. The claims on the source member stay until UpdateInstanceNode, and the claim hold stays with the
+// instance. The start on the target writes the volatile.<name>.unmet keys, so the source keeps its keys until it
+// stops. A stopped instance without a claim hold holds no claim, so its move writes nothing, and its next start claims
+// on the target.
 func instancePostClaimTarget(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, target db.NodeInfo, subject instance.ClaimSubject) error {
 	if !inst.IsRunning() {
-		return nil
+		_, held, err := instance.ClaimsOf(tx, target.ID, int64(inst.ID())).HeldSince(ctx)
+		if err != nil || !held {
+			return err
+		}
 	}
 
 	_, err := instance.ClaimsOn(tx, target, int64(inst.ID())).Reconcile(ctx, subject, placement.IntentMove)

@@ -13,6 +13,7 @@ import (
 	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/metrics"
 	"github.com/canonical/lxd/shared/api"
+	"github.com/canonical/lxd/shared/entity"
 )
 
 func TestCapabilityApplyFailed(t *testing.T) {
@@ -112,6 +113,45 @@ func TestCapabilityApplyFailed(t *testing.T) {
 		require.Len(t, found, 1)
 		assert.Equal(t, warningtype.StatusNew, found[0].Status)
 		assert.Equal(t, 1, found[0].Count)
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestCapabilityWarningsClear(t *testing.T) {
+	clusterDB, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	c8 := CapabilityWarnings{
+		Project: api.ProjectDefaultName,
+		Name:    "c8",
+		Type:    instancetype.Container,
+		ID:      8,
+	}
+
+	err := clusterDB.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		_, err := tx.Tx().ExecContext(ctx, `INSERT INTO instances (id, node_id, name, architecture, type, project_id, description) VALUES (8, 1, 'c8', 2, 0, 1, '')`)
+		require.NoError(t, err)
+
+		err = tx.UpsertWarningLocalNode(ctx, api.ProjectDefaultName, entity.TypeInstance, 8, warningtype.InstanceCapabilityClaimFailed, "Failed claiming")
+		require.NoError(t, err)
+		err = c8.RecordApplyFailed(ctx, tx, 2, "Failed")
+		require.NoError(t, err)
+
+		err = c8.Clear(ctx, tx)
+		require.NoError(t, err)
+
+		localName, err := tx.GetLocalNodeName(ctx)
+		require.NoError(t, err)
+
+		claimFailed, err := c8.warnings(ctx, tx, warningtype.InstanceCapabilityClaimFailed, localName)
+		require.NoError(t, err)
+		require.Len(t, claimFailed, 1)
+		assert.Equal(t, warningtype.StatusResolved, claimFailed[0].Status)
+
+		applyFailed, err := c8.warnings(ctx, tx, warningtype.InstanceCapabilityApplyFailed, localName)
+		require.NoError(t, err)
+		assert.Empty(t, applyFailed)
 		return nil
 	})
 	require.NoError(t, err)

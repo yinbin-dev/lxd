@@ -117,9 +117,57 @@ func (w CapabilityWarnings) ClearApplyFailedOnNode(ctx context.Context, tx *db.C
 	return nil
 }
 
+// resolveClaimFailed resolves InstanceCapabilityClaimFailed of the instance on the local member. The claims of the
+// instance agree with its config again at this point.
+func (w CapabilityWarnings) resolveClaimFailed(ctx context.Context, tx *db.ClusterTx) error {
+	return w.resolve(ctx, tx, warningtype.InstanceCapabilityClaimFailed)
+}
+
+// resolve resolves the warnings of type typeCode of the instance on the local member.
+func (w CapabilityWarnings) resolve(ctx context.Context, tx *db.ClusterTx, typeCode warningtype.Type) error {
+	localName, err := tx.GetLocalNodeName(ctx)
+	if err != nil {
+		return err
+	}
+
+	warnings, err := w.warnings(ctx, tx, typeCode, localName)
+	if err != nil {
+		return err
+	}
+
+	for _, warning := range warnings {
+		if warning.Status == warningtype.StatusResolved {
+			continue
+		}
+
+		err := tx.UpdateWarningStatus(warning.UUID, warningtype.StatusResolved)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// Clear deletes InstanceCapabilityApplyFailed of the instance with its gauge series, and resolves
+// InstanceCapabilityClaimFailed of the instance, on the local member. The claims and the guest of the instance agree
+// with its config at this point.
+func (w CapabilityWarnings) Clear(ctx context.Context, tx *db.ClusterTx) error {
+	err := w.ClearApplyFailed(ctx, tx)
+	if err != nil {
+		return err
+	}
+
+	return w.resolveClaimFailed(ctx, tx)
+}
+
 // applyWarnings returns the InstanceCapabilityApplyFailed warnings of the instance on member nodeName.
 func (w CapabilityWarnings) applyWarnings(ctx context.Context, tx *db.ClusterTx, nodeName string) ([]dbCluster.Warning, error) {
-	typeCode := warningtype.InstanceCapabilityApplyFailed
+	return w.warnings(ctx, tx, warningtype.InstanceCapabilityApplyFailed, nodeName)
+}
+
+// warnings returns the warnings of type typeCode of the instance on member nodeName.
+func (w CapabilityWarnings) warnings(ctx context.Context, tx *db.ClusterTx, typeCode warningtype.Type, nodeName string) ([]dbCluster.Warning, error) {
 	entityType := dbCluster.EntityType(entity.TypeInstance)
 	return dbCluster.GetWarnings(ctx, tx.Tx(), dbCluster.WarningFilter{
 		Node:       &nodeName,

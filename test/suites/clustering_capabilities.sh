@@ -1,4 +1,22 @@
 test_clustering_capabilities() {
+  local err_msg
+
+  sub_test "Without the capability_placement preview, the server hides the extension and the endpoint"
+  case ",${LXD_FEATURES:-}," in
+    *,capability_placement,*)
+      echo "==> SKIP: The standalone test daemon runs with the capability_placement preview"
+      ;;
+    *)
+      LXD_DIR="${LXD_INITIAL_DIR}" lxc query /1.0 | jq --exit-status '.api_extensions | index("cluster_member_capabilities") == null'
+      if err_msg="$(LXD_DIR="${LXD_INITIAL_DIR}" lxc query /1.0/cluster/capabilities 2>&1)"; then
+        echo "ERROR: The capabilities endpoint answered without the preview"
+        exit 1
+      fi
+
+      [[ "${err_msg}" == *"Not Found"* ]]
+      ;;
+  esac
+
   # The daemons of this suite and the client run with the capability_placement feature preview.
   local LXD_FEATURES="${LXD_FEATURES:-}"
   enable_feature_preview capability_placement
@@ -9,6 +27,9 @@ test_clustering_capabilities() {
   cert="$(cert_to_yaml "${LXD_ONE_DIR}/cluster.crt")"
 
   spawn_lxd_and_join_cluster "${cert}" 2 1 "${LXD_ONE_DIR}"
+
+  # The sections before the claim hold section run without a claim hold: a stop releases the claim.
+  LXD_DIR="${LXD_ONE_DIR}" lxc config set instances.placement.claim.expiry=0
 
   sub_test "Each member has a CPU classification and a shared pool"
   LXD_DIR="${LXD_ONE_DIR}" lxc query /1.0/cluster/capabilities > "${TEST_DIR}/capabilities.json"
@@ -46,7 +67,6 @@ test_clustering_capabilities() {
   _clustering_capabilities_assert_held "${location}" 2
 
   sub_test "A gpu added to a running instance is rejected"
-  local err_msg
   if err_msg="$(LXD_DIR="${LXD_ONE_DIR}" lxc config device add c-dedicated gpu0 gpu gputype=physical required=false 2>&1)"; then
     echo "ERROR: A gpu device was added to a running instance"
     exit 1
@@ -142,6 +162,106 @@ test_clustering_capabilities() {
 
   LXD_DIR="${LXD_ONE_DIR}" lxc delete c-profile
   LXD_DIR="${LXD_ONE_DIR}" lxc profile delete p-cpu
+
+  sub_test "The resources.cpu.* member keys are validated"
+  if err_msg="$(LXD_DIR="${LXD_ONE_DIR}" lxc cluster set node1 resources.cpu.dedicated=101 2>&1)"; then
+    echo "ERROR: A dedicated pool of more than 100 percent was accepted"
+    exit 1
+  fi
+
+  [[ "${err_msg}" == *'Invalid cluster configuration key "resources.cpu.dedicated" value'* ]]
+  if err_msg="$(LXD_DIR="${LXD_ONE_DIR}" lxc cluster set node1 resources.cpu.dedicated=60 resources.cpu.shared=30 2>&1)"; then
+    echo "ERROR: Pool percentages with a sum other than 100 were accepted"
+    exit 1
+  fi
+
+  [[ "${err_msg}" == *'The sum of "resources.cpu.dedicated" and "resources.cpu.shared" must be 100'* ]]
+  if err_msg="$(LXD_DIR="${LXD_ONE_DIR}" lxc cluster set node1 resources.cpu.shared.overcommit=many 2>&1)"; then
+    echo "ERROR: An overcommit that is not a number was accepted"
+    exit 1
+  fi
+
+  [[ "${err_msg}" == *'Invalid cluster configuration key "resources.cpu.shared.overcommit" value'* ]]
+  LXD_DIR="${LXD_ONE_DIR}" lxc cluster set node1 resources.cpu.dedicated=60 resources.cpu.shared=40
+  [ "$(LXD_DIR="${LXD_ONE_DIR}" lxc cluster get node1 resources.cpu.dedicated)" = "60" ]
+  LXD_DIR="${LXD_ONE_DIR}" lxc cluster unset node1 resources.cpu.dedicated
+  LXD_DIR="${LXD_ONE_DIR}" lxc cluster unset node1 resources.cpu.shared
+
+  sub_test "A prefer_dedicated request gets dedicated CPUs above the reserve of the member, and shared CPUs if not"
+  LXD_DIR="${LXD_ONE_DIR}" lxc cluster set node1 resources.cpu.dedicated.reserve=0
+  LXD_DIR="${LXD_ONE_DIR}" lxc launch testimage c-prefer --target node1 -c limits.cpu=2 -c limits.cpu.pool=prefer_dedicated
+  _clustering_capabilities_assert_held node1 2
+  LXD_DIR="${LXD_ONE_DIR}" lxc delete --force c-prefer
+  LXD_DIR="${LXD_ONE_DIR}" lxc cluster set node1 resources.cpu.dedicated.reserve=100
+  LXD_DIR="${LXD_ONE_DIR}" lxc launch testimage c-prefer --target node1 -c limits.cpu=2 -c limits.cpu.pool=prefer_dedicated
+  _clustering_capabilities_assert_held node1 0
+  LXD_DIR="${LXD_ONE_DIR}" lxc query /1.0/cluster/capabilities | jq --exit-status '[.[] | select(.member == "node1") | .resources[] | select(.type == "cpu_shared") | .used] | add == 2'
+  LXD_DIR="${LXD_ONE_DIR}" lxc delete --force c-prefer
+  LXD_DIR="${LXD_ONE_DIR}" lxc cluster unset node1 resources.cpu.dedicated.reserve
+
+  sub_test "A move to a cluster group selects the target with placement, and claims on the target"
+  LXD_DIR="${LXD_ONE_DIR}" lxc launch testimage c-group --target node1 -c limits.cpu=2 -c limits.cpu.pool=dedicated
+  LXD_DIR="${LXD_ONE_DIR}" lxc move c-group --target @default --stateless
+  [ "$(LXD_DIR="${LXD_ONE_DIR}" lxc list -f csv -c sL c-group)" = "RUNNING,node2" ]
+  _clustering_capabilities_assert_held node1 0
+  _clustering_capabilities_assert_held node2 2
+  LXD_DIR="${LXD_ONE_DIR}" lxc delete --force c-group
+
+  sub_test "An evacuation moves the claim of a running instance, and a restore moves the claim back"
+  LXD_DIR="${LXD_ONE_DIR}" lxc launch testimage c-evacuate --target node2 -c limits.cpu=2 -c limits.cpu.pool=dedicated
+  LXD_DIR="${LXD_ONE_DIR}" lxc cluster evacuate node2 --yes
+  [ "$(LXD_DIR="${LXD_ONE_DIR}" lxc list -f csv -c sL c-evacuate)" = "RUNNING,node1" ]
+  _clustering_capabilities_assert_held node1 2
+  _clustering_capabilities_assert_held node2 0
+  LXD_DIR="${LXD_ONE_DIR}" lxc cluster restore node2 --force
+  [ "$(LXD_DIR="${LXD_ONE_DIR}" lxc list -f csv -c sL c-evacuate)" = "RUNNING,node2" ]
+  _clustering_capabilities_assert_held node1 0
+  _clustering_capabilities_assert_held node2 2
+
+  # The restore sets the placement hold of the member while its instances start again, and clears it at the end.
+  LXD_DIR="${LXD_ONE_DIR}" lxc query /1.0/cluster/members/node2 | jq --exit-status '.message == "Fully operational"'
+  LXD_DIR="${LXD_ONE_DIR}" lxc delete --force c-evacuate
+
+  sub_test "lxc init claims, and a stopped instance keeps its claim while its claim hold lasts"
+  LXD_DIR="${LXD_ONE_DIR}" lxc config set instances.placement.claim.expiry=24H
+  LXD_DIR="${LXD_ONE_DIR}" lxc init testimage c-hold --target node1 -c limits.cpu=2 -c limits.cpu.pool=dedicated
+  _clustering_capabilities_assert_held node1 2
+  LXD_DIR="${LXD_ONE_DIR}" lxc start c-hold
+  LXD_DIR="${LXD_ONE_DIR}" lxc stop --force c-hold
+  _clustering_capabilities_assert_held node1 2
+
+  sub_test "A config change of a stopped instance releases the units that it drops"
+  LXD_DIR="${LXD_ONE_DIR}" lxc config set c-hold limits.cpu.pool=shared
+  _clustering_capabilities_assert_held node1 0
+  LXD_DIR="${LXD_ONE_DIR}" lxc config set c-hold limits.cpu.pool=dedicated
+  LXD_DIR="${LXD_ONE_DIR}" lxc start c-hold
+  LXD_DIR="${LXD_ONE_DIR}" lxc stop --force c-hold
+  _clustering_capabilities_assert_held node1 2
+
+  sub_test "A cold move of an instance with a claim hold claims on the target"
+  LXD_DIR="${LXD_ONE_DIR}" lxc move c-hold --target node2
+  _clustering_capabilities_assert_held node1 0
+  _clustering_capabilities_assert_held node2 2
+
+  sub_test "The member releases the claim when the claim hold expires, and the next start claims on the same member"
+  LXD_DIR="${LXD_ONE_DIR}" lxc config set instances.placement.claim.expiry=0
+  local released=0
+  for _ in $(seq 90); do
+    if _clustering_capabilities_assert_held node2 0; then
+      released=1
+      break
+    fi
+
+    sleep 1
+  done
+
+  [ "${released}" = "1" ]
+  LXD_DIR="${LXD_TWO_DIR}" lxc query /1.0/metrics | grep -xF 'lxd_placement_claim_hold_expired_total 1'
+  LXD_DIR="${LXD_ONE_DIR}" lxc start c-hold
+  [ "$(LXD_DIR="${LXD_ONE_DIR}" lxc list -f csv -c L c-hold)" = "node2" ]
+  _clustering_capabilities_assert_held node2 2
+  LXD_DIR="${LXD_ONE_DIR}" lxc delete --force c-hold
+  _clustering_capabilities_assert_held node2 0
 
   sub_test "The capacity gauges are in the metrics"
   LXD_DIR="${LXD_ONE_DIR}" lxc query /1.0/metrics | grep -F 'lxd_capability_units_total{resource_type="cpu_shared"}'

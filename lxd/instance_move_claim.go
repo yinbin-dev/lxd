@@ -2,14 +2,21 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"sync"
 
 	"github.com/canonical/lxd/lxd/db"
+	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/lxd/db/operationtype"
 	deviceConfig "github.com/canonical/lxd/lxd/device/config"
+	"github.com/canonical/lxd/lxd/instance"
 	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/operations"
 	"github.com/canonical/lxd/lxd/placement"
+	"github.com/canonical/lxd/lxd/state"
+	"github.com/canonical/lxd/shared/api"
+	"github.com/canonical/lxd/shared/entity"
 )
 
 // durableOperationInputKeyMoveClaimInstanceID is the input of an InstanceMoveClaim record that holds the ID of the
@@ -18,6 +25,12 @@ const durableOperationInputKeyMoveClaimInstanceID operations.InputKey = "instanc
 
 func init() {
 	operations.RegisterDurableOperationRunHook(operationtype.InstanceMoveClaim, instanceMoveClaimRunHook)
+}
+
+// moveClaimConflictReference returns the conflict reference of the InstanceMoveClaim record of instance instanceID.
+// It uses the ID, because a move can rename the instance.
+func moveClaimConflictReference(instanceID int) string {
+	return fmt.Sprintf("instance_move_claim/%d", instanceID)
 }
 
 // moveClaimTracker knows the moves of this member that own the claims of their instances.
@@ -110,4 +123,46 @@ func moveTargetRequirement(instanceType instancetype.Type, expandedConfig map[st
 	targetConfig := instancetype.ExpandInstanceConfig(globalConfig, targetArgs.Config, targetArgs.Profiles)
 	targetDevices := instancetype.ExpandInstanceDevices(targetArgs.Devices.Clone(), targetArgs.Profiles)
 	return placement.DeriveCapabilityRequirement(instanceType, targetConfig, targetDevices)
+}
+
+// scheduleMoveClaim writes an InstanceMoveClaim record for the move of the running instance inst from member source
+// to member target, and the claim of capability on target, in one transaction. The record finishes when the function
+// that moveClaims.Start returned for the instance runs. It returns the operation of the record. It fails when the instance
+// still holds the claims of an earlier move on a member other than source, or when a different record of the instance is
+// not finished.
+func scheduleMoveClaim(s *state.State, inst instance.Instance, source db.NodeInfo, target db.NodeInfo, capability *placement.CapabilityRequirement) (*operations.Operation, error) {
+	instanceURL := entity.InstanceURL(inst.Project().Name, inst.Name())
+	args := operations.OperationArgs{
+		ProjectName:       inst.Project().Name,
+		EntityURL:         instanceURL,
+		Type:              operationtype.InstanceMoveClaim,
+		Class:             operationtype.OperationClassDurable,
+		ConflictReference: moveClaimConflictReference(inst.ID()),
+		Precondition: func(ctx context.Context, tx *db.ClusterTx) error {
+			nodes, err := dbCluster.GetInstanceClaimNodesOffNode(ctx, tx.Tx(), int64(inst.ID()), source.ID)
+			if err != nil {
+				return err
+			}
+
+			if len(nodes) > 0 {
+				member, err := tx.GetNodeByID(ctx, nodes[0])
+				if err != nil {
+					return err
+				}
+
+				return api.StatusErrorf(http.StatusConflict, "Instance %q holds a claim from an earlier move on member %q, try again later", inst.Name(), member.Name)
+			}
+
+			return instancePostClaimTarget(ctx, tx, inst, target, capability)
+		},
+	}
+
+	err := args.SetInputValues(map[operations.InputKey]any{
+		durableOperationInputKeyMoveClaimInstanceID: inst.ID(),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return operations.ScheduleServerOperation(s, args)
 }

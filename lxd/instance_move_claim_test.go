@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/canonical/lxd/lxd/db"
+	"github.com/canonical/lxd/lxd/db/operationtype"
 	deviceConfig "github.com/canonical/lxd/lxd/device/config"
 	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/placement"
@@ -119,4 +121,31 @@ func TestMoveClaimTrackerWait(t *testing.T) {
 	assert.ErrorIs(t, tracker.Wait(ctx, 44), context.Canceled)
 	first()
 	assert.NoError(t, tracker.Wait(ctx, 44))
+}
+
+func TestMoveClaimTrackerRecordOpen(t *testing.T) {
+	clusterDB, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	err := clusterDB.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		insert := func(id int, instanceID int, status api.StatusCode) {
+			_, err := tx.Tx().ExecContext(ctx, `
+INSERT INTO operations (id, uuid, node_id, type, project_id, class, metadata, inputs, error, conflict_reference, status_code)
+VALUES (?, ?, 1, ?, 1, ?, '', '', '', ?, ?)`, id, fmt.Sprintf("op-%d", id), operationtype.InstanceMoveClaim, operationtype.OperationClassDurable, moveClaimConflictReference(instanceID), status)
+			require.NoError(t, err)
+		}
+
+		insert(1, 7, api.Running)
+		insert(2, 8, api.Success)
+
+		// A running record is open, and a finished record or no record is not.
+		for instanceID, want := range map[int]bool{7: true, 8: false, 9: false} {
+			open, err := moveClaims.RecordOpen(ctx, tx, instanceID)
+			require.NoError(t, err)
+			assert.Equal(t, want, open, "instance %d", instanceID)
+		}
+
+		return nil
+	})
+	require.NoError(t, err)
 }

@@ -588,3 +588,80 @@ func guestCPUsAgree(inst instance.Instance, requirement placement.CapabilityRequ
 
 	return count, count == want, nil
 }
+
+// releaseForeignMoveClaims releases the claims on this member of each instance whose row names a different member,
+// which a failed or stopped move leaves. It keeps the claims while the InstanceMoveClaim record of the instance is not
+// finished, and while a process of the instance runs on this member. Such a process is a guest that runs on a member
+// that its row does not name, and the instance gets InstanceMoveIncomplete. Only this member can examine its own
+// processes, so no other member releases these claims.
+func releaseForeignMoveClaims(ctx context.Context, s *state.State, _ time.Time) error {
+	var instanceIDs []int64
+	err := s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+		var err error
+		instanceIDs, err = dbCluster.GetForeignInstanceClaims(ctx, tx.Tx(), tx.GetNodeID())
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("Failed reading the claims that moves left on this member: %w", err)
+	}
+
+	for _, instanceID := range instanceIDs {
+		err := releaseForeignMoveClaim(ctx, s, int(instanceID))
+		if err != nil {
+			logger.Warn("Failed releasing the claim that a move left on this member", logger.Ctx{"instanceID": instanceID, "err": err})
+		}
+	}
+
+	return nil
+}
+
+// releaseForeignMoveClaim releases the claims on this member of instance instanceID, whose row names a different
+// member, unless its move record is not finished or its guest runs on this member.
+func releaseForeignMoveClaim(ctx context.Context, s *state.State, instanceID int) error {
+	recordOpen := false
+	err := s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+		var err error
+		recordOpen, err = moveClaims.RecordOpen(ctx, tx, instanceID)
+		return err
+	})
+	if err != nil || recordOpen {
+		return err
+	}
+
+	inst, err := instance.LoadByID(s, instanceID)
+	if err != nil {
+		return err
+	}
+
+	guestRunsHere := inst.IsRunning()
+	return s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+		// A move can open a record, or finish into this member, after the reads above. Then the claims belong to
+		// that move or to the local instance.
+		open, err := moveClaims.RecordOpen(ctx, tx, instanceID)
+		if err != nil || open {
+			return err
+		}
+
+		var rowNodeID int64
+		err = tx.Tx().QueryRowContext(ctx, "SELECT node_id FROM instances WHERE id = ?", instanceID).Scan(&rowNodeID)
+		if err != nil {
+			return err
+		}
+
+		if rowNodeID == tx.GetNodeID() {
+			return nil
+		}
+
+		warnings := instance.WarningsOf(inst)
+		if guestRunsHere {
+			return warnings.EnsureMoveIncomplete(ctx, tx, fmt.Sprintf("The guest runs on this member, and the instance row names member %q", inst.Location()))
+		}
+
+		err = dbCluster.ReleaseInstanceClaimsOnNode(ctx, tx.Tx(), int64(inst.ID()), tx.GetNodeID())
+		if err != nil {
+			return err
+		}
+
+		return warnings.ResolveMoveIncomplete(ctx, tx)
+	})
+}

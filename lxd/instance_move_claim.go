@@ -33,7 +33,8 @@ func moveClaimConflictReference(instanceID int) string {
 	return fmt.Sprintf("instance_move_claim/%d", instanceID)
 }
 
-// moveClaimTracker knows the moves of this member that own the claims of their instances.
+// moveClaimTracker knows the moves that own the claims of their instances: the moves of this member that run, and
+// the InstanceMoveClaim records that are not finished.
 type moveClaimTracker struct {
 	mu sync.Mutex
 
@@ -98,6 +99,21 @@ func (t *moveClaimTracker) Wait(ctx context.Context, instanceID int) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// RecordOpen reports in tx whether the InstanceMoveClaim record of instance instanceID is not finished. While it is
+// not finished, the move owns the claims of the instance.
+func (t *moveClaimTracker) RecordOpen(ctx context.Context, tx *db.ClusterTx, instanceID int) (bool, error) {
+	_, err := dbCluster.GetRunningOperationByConflictReference(ctx, tx.Tx(), moveClaimConflictReference(instanceID))
+	if err == nil {
+		return true, nil
+	}
+
+	if api.StatusErrorCheck(err, http.StatusNotFound) {
+		return false, nil
+	}
+
+	return false, err
 }
 
 // instanceMoveClaimRunHook finishes an InstanceMoveClaim record when the move of its instance on this member ends.

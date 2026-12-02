@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	petname "github.com/dustinkirkland/golang-petname"
 	"github.com/google/uuid"
@@ -1946,16 +1947,26 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
 				return err
 			}
 
-			// An instance holds a claim only while it runs. Thus, only a request that starts the instance claims here,
-			// and the row records each preferred device that gets no unit. The start keeps the claim.
+			// A request that starts the instance claims here, and the start keeps the claim. While stopped instances
+			// keep their claims, a request without start also claims, and the claim gets a hold from the time of the
+			// create. The row records each preferred device that gets no unit.
 			if targetMemberInfo != nil {
 				claimMember = targetMemberInfo
 			}
 
-			if req.Start && claimMember != nil && createInput.capability != nil {
-				_, err = instance.ClaimsOn(tx, *claimMember, int64(createReq.ID)).Reconcile(ctx, instancesPostClaimSubject(s, createInput), placement.IntentCreate)
+			holdOn := placement.NewHoldPolicy(s.GlobalConfig.PlacementClaimExpiry()).On()
+			if (req.Start || holdOn) && claimMember != nil && createInput.capability != nil {
+				claims := instance.ClaimsOn(tx, *claimMember, int64(createReq.ID))
+				_, err = claims.Reconcile(ctx, instancesPostClaimSubject(s, createInput), placement.IntentCreate)
 				if err != nil {
 					return err
+				}
+
+				if holdOn && placement.HasCapabilityDeficit(*createInput.capability) {
+					err = claims.Hold(ctx, time.Now())
+					if err != nil {
+						return err
+					}
 				}
 			}
 		}

@@ -458,12 +458,21 @@ func changePlacementHold(ctx context.Context, s *state.State, hold bool) error {
 
 // reconcileLocalInstanceClaims makes the claims of the instances of this member agree with their run state, at daemon
 // startup. A running instance gets the claims of its config. An instance that LXD starts again keeps its claims until
-// its start, and each other instance releases its claims on this member. The claims of an instance on other members
+// its start. Each other instance keeps its claims on this member with a claim hold, and gets a hold from this time when
+// it has none. Without a hold period, it releases its claims. The claims of an instance on other members
 // stay for those members, which can examine their own guests. When the member cannot supply a required unit to a
 // running instance, LXD records a warning for the instance and keeps it. A running guest whose CPUs do not agree with
 // its config keeps its claims, which can hold the CPUs that the guest uses, and gets InstanceCapabilityApplyFailed.
 func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances []instance.Instance) {
+	claimState, err := readLocalClaimState(ctx, s)
+	if err != nil {
+		logger.Warn("Failed reading the capability claims of this member", logger.Ctx{"err": err})
+		return
+	}
+
 	evacuated := s.DB.Cluster.LocalNodeIsEvacuated()
+	holdOn := placement.NewHoldPolicy(s.GlobalConfig.PlacementClaimExpiry()).On()
+	now := time.Now()
 
 	for _, inst := range instances {
 		// A start, a stop, or a different change of the instance manages its own claims.
@@ -473,6 +482,9 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 
 		running := inst.IsRunning()
 		dueToStart := !evacuated && instanceShouldAutoStart(inst)
+		if !running && !claimState.stoppedChanges(inst.ID(), dueToStart, holdOn) {
+			continue
+		}
 
 		var requirement *placement.CapabilityRequirement
 		var liveCPUs int64
@@ -503,7 +515,7 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 					return nil
 				}
 
-				return dbCluster.ReleaseInstanceClaimsOnNode(ctx, tx.Tx(), int64(inst.ID()), tx.GetNodeID())
+				return keepStoppedInstanceClaims(ctx, tx, int64(inst.ID()), holdOn, now)
 			}
 
 			if !cpusAgree {
@@ -526,6 +538,134 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 			return tx.UpsertWarningLocalNode(ctx, inst.Project().Name, entity.TypeInstance, inst.ID(), warningtype.InstanceCapabilityClaimFailed, err.Error())
 		})
 	}
+}
+
+// keepStoppedInstanceClaims keeps the claims of the stopped instance instanceID on this member with a claim hold in tx,
+// or releases them when holdOn is false. A new hold starts at now.
+func keepStoppedInstanceClaims(ctx context.Context, tx *db.ClusterTx, instanceID int64, holdOn bool, now time.Time) error {
+	claims := instance.ClaimsOf(tx, tx.GetNodeID(), instanceID)
+	if holdOn {
+		return claims.HoldIfMissing(ctx, now)
+	}
+
+	return claims.Release(ctx)
+}
+
+// holdUnstartedLocalInstanceClaims keeps with a claim hold the claims of each instance of this member that is stopped
+// after the autostart, or releases them without a hold period. It holds the operation lock of each instance that it
+// changes.
+func holdUnstartedLocalInstanceClaims(ctx context.Context, s *state.State, instances []instance.Instance) {
+	claimState, err := readLocalClaimState(ctx, s)
+	if err != nil {
+		logger.Warn("Failed reading the capability claims of this member", logger.Ctx{"err": err})
+		return
+	}
+
+	holdOn := placement.NewHoldPolicy(s.GlobalConfig.PlacementClaimExpiry()).On()
+	now := time.Now()
+	for _, inst := range instances {
+		if inst.IsSnapshot() || inst.IsRunning() || !claimState.stoppedChanges(inst.ID(), false, holdOn) {
+			continue
+		}
+
+		// A start, a stop, or a different change of the instance manages its own claims.
+		op, err := operationlock.Create(inst.Project().Name, inst.Name(), operationlock.ActionUpdate, false, false)
+		if err != nil {
+			continue
+		}
+
+		if !inst.IsRunning() {
+			err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+				return keepStoppedInstanceClaims(ctx, tx, int64(inst.ID()), holdOn, now)
+			})
+			if err != nil {
+				logger.Warn("Failed holding the capability claims of an instance that did not start", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
+			}
+		}
+
+		op.Done(nil)
+	}
+}
+
+// localClaimState is the claims, the claim holds and the InstanceCapabilityApplyFailed warnings of the instances of
+// this member.
+type localClaimState struct {
+	claimed     map[int]bool // The instances with a claim on this member.
+	held        map[int]bool // The instances with a claim hold.
+	applyFailed map[int]bool // The instances with InstanceCapabilityApplyFailed on this member.
+}
+
+// readLocalClaimState reads the localClaimState of this member in one transaction.
+func readLocalClaimState(ctx context.Context, s *state.State) (localClaimState, error) {
+	claimState := localClaimState{
+		claimed:     map[int]bool{},
+		held:        map[int]bool{},
+		applyFailed: map[int]bool{},
+	}
+
+	err := s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+		claims, err := dbCluster.GetNodeInstanceClaims(ctx, tx.Tx(), tx.GetNodeID())
+		if err != nil {
+			return err
+		}
+
+		for instanceID, claim := range claims {
+			claimState.claimed[int(instanceID)] = !claim.IsEmpty()
+		}
+
+		holds, err := dbCluster.GetNodeClaimHolds(ctx, tx.Tx(), tx.GetNodeID())
+		if err != nil {
+			return err
+		}
+
+		for instanceID := range holds {
+			claimState.held[int(instanceID)] = true
+		}
+
+		localName, err := tx.GetLocalNodeName(ctx)
+		if err != nil {
+			return err
+		}
+
+		typeCode := warningtype.InstanceCapabilityApplyFailed
+		warnings, err := dbCluster.GetWarnings(ctx, tx.Tx(), dbCluster.WarningFilter{
+			Node:     &localName,
+			TypeCode: &typeCode,
+		})
+		if err != nil {
+			return err
+		}
+
+		for _, warning := range warnings {
+			claimState.applyFailed[warning.EntityID] = true
+		}
+
+		return nil
+	})
+	if err != nil {
+		return localClaimState{}, err
+	}
+
+	return claimState, nil
+}
+
+// stoppedChanges reports whether the startup reconciliation of the stopped instance instanceID writes a change. An
+// instance with InstanceCapabilityApplyFailed loses the warning. An instance that is due to start keeps its claims.
+// With holdOn, a claim gets a hold and a hold without a claim ends. Without holdOn, the claim and the hold go.
+func (l localClaimState) stoppedChanges(instanceID int, dueToStart bool, holdOn bool) bool {
+	if l.applyFailed[instanceID] {
+		return true
+	}
+
+	if dueToStart {
+		return false
+	}
+
+	if holdOn {
+		return l.claimed[instanceID] != l.held[instanceID]
+	}
+
+	return l.claimed[instanceID] || l.held[instanceID]
 }
 
 // reconcileRunningLocalInstance makes the claims of the running instance inst on this member agree with its config in

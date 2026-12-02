@@ -166,6 +166,40 @@ func TestInstanceClaimsHold(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestInstanceClaimsHoldIfMissing(t *testing.T) {
+	testCluster, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	before := time.Date(2026, time.December, 1, 10, 0, 0, 0, time.UTC)
+	now := before.Add(time.Hour)
+	err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		claimed, unclaimed := seedGPUClaim(t, ctx, tx, seedGPUMember(t, ctx, tx))
+
+		// A claim without a hold gets a hold from now.
+		require.NoError(t, claimed.HoldIfMissing(ctx, now))
+		heldSince, held, err := claimed.HeldSince(ctx)
+		require.NoError(t, err)
+		assert.True(t, held)
+		assert.True(t, now.Equal(heldSince))
+
+		// A claim keeps the hold that it has.
+		require.NoError(t, claimed.Hold(ctx, before))
+		require.NoError(t, claimed.HoldIfMissing(ctx, now))
+		heldSince, _, err = claimed.HeldSince(ctx)
+		require.NoError(t, err)
+		assert.True(t, before.Equal(heldSince))
+
+		// An instance without a claim loses its hold.
+		require.NoError(t, dbCluster.SetInstanceClaimHold(ctx, tx.Tx(), 2, before))
+		require.NoError(t, unclaimed.HoldIfMissing(ctx, now))
+		_, held, err = unclaimed.HeldSince(ctx)
+		require.NoError(t, err)
+		assert.False(t, held)
+		return nil
+	})
+	require.NoError(t, err)
+}
+
 // mustClaimed reports whether the instance of claims holds a claim on its member.
 func mustClaimed(t *testing.T, ctx context.Context, claims InstanceClaims) bool {
 	t.Helper()

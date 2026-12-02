@@ -117,6 +117,26 @@ func (c InstanceClaims) Hold(ctx context.Context, since time.Time) error {
 	return dbCluster.SetInstanceClaimHold(ctx, c.tx.Tx(), c.instanceID, since)
 }
 
+// HoldIfMissing keeps the claim of the stopped instance with its claim hold, or with a claim hold that starts at now
+// when it has none. An instance without a claim on the member has no claim hold.
+func (c InstanceClaims) HoldIfMissing(ctx context.Context, now time.Time) error {
+	claimed, err := c.claimed(ctx)
+	if err != nil {
+		return err
+	}
+
+	if !claimed {
+		return c.EndHold(ctx)
+	}
+
+	_, held, err := c.HeldSince(ctx)
+	if err != nil || held {
+		return err
+	}
+
+	return dbCluster.SetInstanceClaimHold(ctx, c.tx.Tx(), c.instanceID, now)
+}
+
 // EndHold deletes the claim hold of the instance. The instance keeps its claim.
 func (c InstanceClaims) EndHold(ctx context.Context) error {
 	return dbCluster.DeleteInstanceClaimHold(ctx, c.tx.Tx(), c.instanceID)

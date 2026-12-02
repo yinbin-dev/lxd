@@ -146,3 +146,33 @@ func TestRetryPlacementHoldClear(t *testing.T) {
 	assert.False(t, holdOf())
 	assert.False(t, placementHoldChange.clearFailed)
 }
+
+func TestLocalClaimStateStoppedChanges(t *testing.T) {
+	// Instance 1 has a claim and a hold, 2 has a claim, 3 has a hold, 4 has nothing, and 5 has a CPU warning.
+	claimState := localClaimState{
+		claimed:     map[int]bool{1: true, 2: true},
+		held:        map[int]bool{1: true, 3: true},
+		applyFailed: map[int]bool{5: true},
+	}
+
+	tests := []struct {
+		instanceID int
+		dueToStart bool
+		holdOn     bool
+		want       bool
+	}{
+		{instanceID: 1, holdOn: true, want: false},
+		{instanceID: 2, holdOn: true, want: true},
+		{instanceID: 3, holdOn: true, want: true},
+		{instanceID: 4, holdOn: true, want: false},
+		{instanceID: 1, holdOn: false, want: true},
+		{instanceID: 4, holdOn: false, want: false},
+		{instanceID: 2, dueToStart: true, holdOn: true, want: false},
+		{instanceID: 5, dueToStart: true, holdOn: true, want: true},
+	}
+
+	for _, test := range tests {
+		got := claimState.stoppedChanges(test.instanceID, test.dueToStart, test.holdOn)
+		assert.Equal(t, test.want, got, "instance %d, due to start %v, hold on %v", test.instanceID, test.dueToStart, test.holdOn)
+	}
+}

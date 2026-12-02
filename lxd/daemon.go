@@ -2121,6 +2121,11 @@ func (d *Daemon) init() (err error) {
 	// Restore instances
 	instancesStart(d.shutdownCtx, d.State(), instances)
 
+	// An instance that did not start keeps its claims with a hold, so that its claims expire.
+	if claimsFollowRunState {
+		holdUnstartedLocalInstanceClaims(d.shutdownCtx, d.State(), instances)
+	}
+
 	// Clear the hold also without capability placement, so that a hold from a run with the preview does not stay.
 	if !d.os.MockMode {
 		err = setPlacementHold(d.shutdownCtx, d.State(), false)

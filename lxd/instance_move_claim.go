@@ -13,7 +13,6 @@ import (
 	"github.com/canonical/lxd/lxd/instance"
 	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/operations"
-	"github.com/canonical/lxd/lxd/placement"
 	"github.com/canonical/lxd/lxd/state"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/entity"
@@ -128,25 +127,30 @@ func instanceMoveClaimRunHook(ctx context.Context, op *operations.Operation) err
 	return moveClaims.Wait(ctx, instanceID)
 }
 
-// moveTargetRequirement returns the capability requirement of an instance after a move. targetArgs are the target
-// arguments of the move, which carry the changes of the request and the profiles of the target project. Without
+// moveTargetSubject returns the config of an instance after a move, for its claim on the target. targetArgs are the
+// target arguments of the move, which carry the changes of the request and the profiles of the target project. Without
 // target arguments, the instance keeps its expanded config and devices.
-func moveTargetRequirement(instanceType instancetype.Type, expandedConfig map[string]string, expandedDevices deviceConfig.Devices, globalConfig map[string]string, targetArgs *db.InstanceArgs) (*placement.CapabilityRequirement, error) {
-	if targetArgs == nil {
-		return placement.DeriveCapabilityRequirement(instanceType, expandedConfig, expandedDevices)
+func moveTargetSubject(instanceType instancetype.Type, expandedConfig map[string]string, expandedDevices deviceConfig.Devices, globalConfig map[string]string, targetArgs *db.InstanceArgs) instance.ClaimSubject {
+	subject := instance.ClaimSubject{
+		Type:            instanceType,
+		ExpandedConfig:  expandedConfig,
+		ExpandedDevices: expandedDevices,
 	}
 
-	targetConfig := instancetype.ExpandInstanceConfig(globalConfig, targetArgs.Config, targetArgs.Profiles)
-	targetDevices := instancetype.ExpandInstanceDevices(targetArgs.Devices.Clone(), targetArgs.Profiles)
-	return placement.DeriveCapabilityRequirement(instanceType, targetConfig, targetDevices)
+	if targetArgs != nil {
+		subject.ExpandedConfig = instancetype.ExpandInstanceConfig(globalConfig, targetArgs.Config, targetArgs.Profiles)
+		subject.ExpandedDevices = instancetype.ExpandInstanceDevices(targetArgs.Devices.Clone(), targetArgs.Profiles)
+	}
+
+	return subject
 }
 
 // scheduleMoveClaim writes an InstanceMoveClaim record for the move of the running instance inst from member source
-// to member target, and the claim of capability on target, in one transaction. The record finishes when the function
+// to member target, and the claim of subject on target, in one transaction. The record finishes when the function
 // that moveClaims.Start returned for the instance runs. It returns the operation of the record. It fails when the instance
 // still holds the claims of an earlier move on a member other than source, or when a different record of the instance is
 // not finished.
-func scheduleMoveClaim(s *state.State, inst instance.Instance, source db.NodeInfo, target db.NodeInfo, capability *placement.CapabilityRequirement) (*operations.Operation, error) {
+func scheduleMoveClaim(s *state.State, inst instance.Instance, source db.NodeInfo, target db.NodeInfo, subject instance.ClaimSubject) (*operations.Operation, error) {
 	instanceURL := entity.InstanceURL(inst.Project().Name, inst.Name())
 	args := operations.OperationArgs{
 		ProjectName:       inst.Project().Name,
@@ -169,7 +173,7 @@ func scheduleMoveClaim(s *state.State, inst instance.Instance, source db.NodeInf
 				return api.StatusErrorf(http.StatusConflict, "Instance %q holds a claim from an earlier move on member %q, try again later", inst.Name(), member.Name)
 			}
 
-			return instancePostClaimTarget(ctx, tx, inst, target, capability)
+			return instancePostClaimTarget(ctx, tx, inst, target, subject)
 		},
 	}
 

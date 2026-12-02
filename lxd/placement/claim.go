@@ -9,9 +9,9 @@ import (
 	"github.com/canonical/lxd/lxd/metrics"
 )
 
-// WriteClaim writes plan for the instance with instanceID, in the transaction that read the rows of the plan. Each
+// writeClaim writes plan for the instance with instanceID, in the transaction that read the rows of the plan. Each
 // write is guarded, so a unit that a different transaction took makes the write fail. A nil plan writes nothing.
-func WriteClaim(ctx context.Context, tx *db.ClusterTx, plan *ClaimPlan, instanceID int64) error {
+func writeClaim(ctx context.Context, tx *db.ClusterTx, plan *ClaimPlan, instanceID int64) error {
 	if plan == nil {
 		return nil
 	}

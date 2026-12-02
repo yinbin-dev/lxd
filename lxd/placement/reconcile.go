@@ -285,7 +285,7 @@ func (r *reconciler) planDeficit(ctx context.Context, tx *db.ClusterTx) (*ClaimP
 
 // write writes plan, claims again the held CPUs that the claim keeps, and records the unmet devices of plan.
 func (r *reconciler) write(ctx context.Context, tx *db.ClusterTx, plan *ClaimPlan) error {
-	err := WriteClaim(ctx, tx, plan, r.target.InstanceID)
+	err := writeClaim(ctx, tx, plan, r.target.InstanceID)
 	if err != nil {
 		return err
 	}

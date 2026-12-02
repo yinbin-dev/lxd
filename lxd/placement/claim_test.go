@@ -70,14 +70,14 @@ func TestPlaceInstanceAndWriteClaim(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, plan)
 		assert.Len(t, plan.DedicatedCPUs, 4)
-		require.NoError(t, WriteClaim(ctx, tx, plan, 1))
+		require.NoError(t, writeClaim(ctx, tx, plan, 1))
 
 		// The GPU is taken. A second instance with the same requirement finds no eligible member.
 		_, err = PlaceInstance(ctx, tx, Request{Candidates: []db.NodeInfo{member}, Capability: requirement})
 		require.ErrorIs(t, err, ErrNoEligibleCandidate)
 
 		// The same plan again fails its guarded writes.
-		require.Error(t, WriteClaim(ctx, tx, plan, 2))
+		require.Error(t, writeClaim(ctx, tx, plan, 2))
 
 		// After the release, the member can supply the requirement again.
 		require.NoError(t, dbCluster.ReleaseInstanceClaims(ctx, tx.Tx(), 1))
@@ -105,7 +105,7 @@ func TestPlanClaimWithoutCapabilityReturnsNoPlan(t *testing.T) {
 }
 
 func TestWriteClaimNilPlan(t *testing.T) {
-	require.NoError(t, WriteClaim(context.Background(), nil, nil, 1))
+	require.NoError(t, writeClaim(context.Background(), nil, nil, 1))
 }
 
 func TestRecordLocalityMetrics(t *testing.T) {

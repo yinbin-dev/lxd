@@ -1218,13 +1218,9 @@ func migrateInstance(ctx context.Context, s *state.State, inst instance.Instance
 	// durable record of the move keeps the claim until the move ends. After a failed or stopped move, the target
 	// releases the claim when no process of the instance runs there.
 	if features.IsEnabled(features.CapabilityPlacement) && inst.IsRunning() {
-		capability, err := moveTargetRequirement(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices(), s.GlobalConfig.Dump(), targetArgs)
-		if err != nil {
-			return err
-		}
-
+		subject := moveTargetSubject(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices(), s.GlobalConfig.Dump(), targetArgs)
 		endMove := moveClaims.Start(inst.ID())
-		moveOp, err := scheduleMoveClaim(s, inst, srcMember, newMember, capability)
+		moveOp, err := scheduleMoveClaim(s, inst, srcMember, newMember, subject)
 		if err != nil {
 			endMove()
 			return err
@@ -1407,28 +1403,15 @@ func instancePostPlaceMove(ctx context.Context, tx *db.ClusterTx, inst instance.
 	return target, nil
 }
 
-// instancePostClaimTarget writes the claim of capability for the instance on target, the member of a move.
-func instancePostClaimTarget(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, target db.NodeInfo, capability *placement.CapabilityRequirement) error {
-	plan, err := placement.PlanClaim(ctx, tx, target, placement.Request{Capability: capability})
-	if err != nil {
-		if errors.Is(err, placement.ErrNoEligibleCandidate) {
-			return api.StatusErrorf(http.StatusConflict, "%w", err)
-		}
-
-		return err
-	}
-
-	return instancePostWriteMoveClaim(ctx, tx, inst, plan)
-}
-
-// instancePostWriteMoveClaim writes plan for a running instance. The claims on the source member stay until
-// UpdateInstanceNode. The start on the target writes the volatile.<name>.unmet keys, so the source keeps its keys
-// until it stops. A stopped instance holds no claim, so its move writes nothing, and its next start claims on the
-// target.
-func instancePostWriteMoveClaim(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, plan *placement.ClaimPlan) error {
-	if plan == nil || !inst.IsRunning() {
+// instancePostClaimTarget writes the claim of subject on target, the member of the move of the running instance inst.
+// The claims on the source member stay until UpdateInstanceNode. The start on the target writes the
+// volatile.<name>.unmet keys, so the source keeps its keys until it stops. A stopped instance holds no claim, so its
+// move writes nothing, and its next start claims on the target.
+func instancePostClaimTarget(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, target db.NodeInfo, subject instance.ClaimSubject) error {
+	if !inst.IsRunning() {
 		return nil
 	}
 
-	return placement.WriteClaim(ctx, tx, plan, int64(inst.ID()))
+	_, err := instance.ClaimsOn(tx, target, int64(inst.ID())).Reconcile(ctx, subject, placement.IntentMove)
+	return err
 }

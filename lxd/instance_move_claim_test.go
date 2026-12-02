@@ -17,7 +17,7 @@ import (
 	"github.com/canonical/lxd/shared/api"
 )
 
-func TestMoveTargetRequirement(t *testing.T) {
+func TestMoveTargetSubject(t *testing.T) {
 	expandedConfig := map[string]string{"limits.cpu": "2", "limits.cpu.pool": "dedicated"}
 	expandedDevices := deviceConfig.Devices{"gpu0": {"type": "gpu", "gputype": "physical"}}
 
@@ -65,7 +65,8 @@ func TestMoveTargetRequirement(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			requirement, err := moveTargetRequirement(instancetype.Container, expandedConfig, expandedDevices, nil, test.targetArgs)
+			subject := moveTargetSubject(instancetype.Container, expandedConfig, expandedDevices, nil, test.targetArgs)
+			requirement, err := placement.DeriveCapabilityRequirement(subject.Type, subject.ExpandedConfig, subject.ExpandedDevices)
 			require.NoError(t, err)
 			assert.Equal(t, test.wantPool, requirement.CPUPool)
 			assert.Equal(t, test.wantCount, requirement.CPUCount)

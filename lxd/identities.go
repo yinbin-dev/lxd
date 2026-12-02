@@ -878,7 +878,7 @@ func createCertificateAddToken(s *state.State, clientName string, identityType s
 	var addresses []string
 	var err error
 	if identityType == api.IdentityTypeCertificateClusterLink {
-		addresses, err = clusterLinkListenAddresses(s.ServerClustered, s.LocalConfig.HTTPSAddress(), s.LocalConfig.ClusterAddress())
+		addresses, err = advertisedListenAddresses(s.ServerClustered, s.LocalConfig.HTTPSAddress(), s.LocalConfig.ClusterAddress())
 	} else {
 		localHTTPSAddress := s.LocalConfig.HTTPSAddress()
 

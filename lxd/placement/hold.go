@@ -1,6 +1,7 @@
 package placement
 
 import (
+	"slices"
 	"time"
 
 	"github.com/canonical/lxd/shared"
@@ -42,4 +43,20 @@ func (p HoldPolicy) On() bool {
 func (p HoldPolicy) Expired(heldSince time.Time, now time.Time) bool {
 	expiry, ok := p.expiresAt(heldSince)
 	return !ok || !expiry.After(now)
+}
+
+// Due returns the instances of holds whose hold expired at now, oldest hold first.
+func (p HoldPolicy) Due(holds map[int64]time.Time, now time.Time) []int64 {
+	due := make([]int64, 0, len(holds))
+	for instanceID, heldSince := range holds {
+		if p.Expired(heldSince, now) {
+			due = append(due, instanceID)
+		}
+	}
+
+	slices.SortFunc(due, func(a int64, b int64) int {
+		return holds[a].Compare(holds[b])
+	})
+
+	return due
 }

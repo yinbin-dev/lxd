@@ -34,6 +34,26 @@ func GetInstanceClaimHold(ctx context.Context, tx *sql.Tx, instanceID int64) (ti
 	return heldSince, true, nil
 }
 
+// GetInstanceClaimHoldOnNode returns the start of the hold of the claim of instanceID, and false when the instance has
+// no hold or its row does not name member nodeID.
+func GetInstanceClaimHoldOnNode(ctx context.Context, tx *sql.Tx, instanceID int64, nodeID int64) (time.Time, bool, error) {
+	var heldSince time.Time
+	err := tx.QueryRowContext(ctx, `
+SELECT instance_claim_holds.held_since
+  FROM instance_claim_holds
+  JOIN instances ON instances.id = instance_claim_holds.instance_id
+ WHERE instance_claim_holds.instance_id = ? AND instances.node_id = ?`, instanceID, nodeID).Scan(&heldSince)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("Failed reading the claim hold of instance %d on member %d: %w", instanceID, nodeID, err)
+	}
+
+	return heldSince, true, nil
+}
+
 // DeleteInstanceClaimHold deletes the hold of the claim of instanceID.
 func DeleteInstanceClaimHold(ctx context.Context, tx *sql.Tx, instanceID int64) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM instance_claim_holds WHERE instance_id = ?`, instanceID)

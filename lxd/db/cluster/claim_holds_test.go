@@ -41,6 +41,15 @@ INSERT INTO instances (id, node_id, name, architecture, type, project_id, descri
 		assert.True(t, ok)
 		assert.True(t, since.Add(time.Hour).Equal(heldSince))
 
+		// The hold of an instance on a member needs an instance row that names the member.
+		heldSince, ok, err = cluster.GetInstanceClaimHoldOnNode(ctx, tx.Tx(), 3, other)
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.True(t, since.Add(2*time.Minute).Equal(heldSince))
+		_, ok, err = cluster.GetInstanceClaimHoldOnNode(ctx, tx.Tx(), 3, 1)
+		require.NoError(t, err)
+		assert.False(t, ok)
+
 		// The holds of a member come from the member of the instance row.
 		holds, err := cluster.GetNodeClaimHolds(ctx, tx.Tx(), 1)
 		require.NoError(t, err)

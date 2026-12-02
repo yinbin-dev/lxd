@@ -200,6 +200,50 @@ func TestInstanceClaimsHoldIfMissing(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestInstanceClaimsExpire(t *testing.T) {
+	testCluster, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	since := time.Date(2026, time.December, 1, 10, 0, 0, 0, time.UTC)
+	policy := placement.NewHoldPolicy("24H")
+	err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		claimed, unclaimed := seedGPUClaim(t, ctx, tx, seedGPUMember(t, ctx, tx))
+
+		// An instance without a hold releases nothing.
+		released, err := unclaimed.Expire(ctx, policy, since.Add(48*time.Hour))
+		require.NoError(t, err)
+		assert.False(t, released)
+
+		// A hold that did not expire keeps the claim.
+		require.NoError(t, claimed.Hold(ctx, since))
+		released, err = claimed.Expire(ctx, policy, since.Add(time.Hour))
+		require.NoError(t, err)
+		assert.False(t, released)
+		assert.True(t, mustClaimed(t, ctx, claimed))
+
+		// The claims of the instance on a member that its row does not name keep the hold.
+		other, err := tx.CreateNode("member02", "192.0.2.2")
+		require.NoError(t, err)
+		released, err = ClaimsOf(tx, other, 1).Expire(ctx, policy, since.Add(24*time.Hour))
+		require.NoError(t, err)
+		assert.False(t, released)
+		_, held, err := claimed.HeldSince(ctx)
+		require.NoError(t, err)
+		assert.True(t, held)
+
+		// An expired hold releases the claim and the hold.
+		released, err = claimed.Expire(ctx, policy, since.Add(24*time.Hour))
+		require.NoError(t, err)
+		assert.True(t, released)
+		assert.False(t, mustClaimed(t, ctx, claimed))
+		_, held, err = claimed.HeldSince(ctx)
+		require.NoError(t, err)
+		assert.False(t, held)
+		return nil
+	})
+	require.NoError(t, err)
+}
+
 // mustClaimed reports whether the instance of claims holds a claim on its member.
 func mustClaimed(t *testing.T, ctx context.Context, claims InstanceClaims) bool {
 	t.Helper()

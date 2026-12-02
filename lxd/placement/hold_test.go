@@ -38,3 +38,19 @@ func TestHoldPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestHoldPolicyDue(t *testing.T) {
+	now := time.Date(2026, time.December, 2, 10, 0, 0, 0, time.UTC)
+	holds := map[int64]time.Time{
+		1: now.Add(-25 * time.Hour),
+		2: now.Add(-time.Hour),
+		3: now.Add(-48 * time.Hour),
+		4: now.Add(-24 * time.Hour),
+	}
+
+	// The expired holds, oldest first. A hold that expires at now is due.
+	assert.Equal(t, []int64{3, 1, 4}, NewHoldPolicy("24H").Due(holds, now))
+
+	// A value that turns the hold off expires each hold.
+	assert.Equal(t, []int64{3, 1, 4, 2}, NewHoldPolicy("0").Due(holds, now))
+}

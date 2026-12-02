@@ -152,6 +152,27 @@ func (c InstanceClaims) Release(ctx context.Context) error {
 	return c.EndHold(ctx)
 }
 
+// Expire releases the claim of the instance on the member, and deletes its claim hold, when the hold expired at now
+// for policy. It returns false when it releases nothing: the instance row names a different member, the instance has
+// no claim hold, or its hold did not expire.
+func (c InstanceClaims) Expire(ctx context.Context, policy placement.HoldPolicy, now time.Time) (bool, error) {
+	heldSince, held, err := dbCluster.GetInstanceClaimHoldOnNode(ctx, c.tx.Tx(), c.instanceID, c.memberID)
+	if err != nil || !held {
+		return false, err
+	}
+
+	if !policy.Expired(heldSince, now) {
+		return false, nil
+	}
+
+	err = c.Release(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
 // memberRow returns the row of the member: the row that ClaimsOn received, or the row in tx.
 func (c InstanceClaims) memberRow(ctx context.Context) (db.NodeInfo, error) {
 	if c.member != nil {

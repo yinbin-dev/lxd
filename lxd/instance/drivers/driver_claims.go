@@ -2,6 +2,7 @@ package drivers
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/canonical/lxd/lxd/db"
@@ -24,6 +25,13 @@ type capabilityClaims interface {
 
 	// reconcileRunning makes the claim of the running instance agree with its expanded config in tx.
 	reconcileRunning(ctx context.Context, tx *db.ClusterTx) error
+
+	// checkRunning returns the error that reconcileRunning returns for the expanded config of the running instance,
+	// and changes nothing.
+	checkRunning(ctx context.Context) error
+
+	// releaseDropped releases in tx the units that the expanded config of the stopped instance drops.
+	releaseDropped(ctx context.Context, tx *db.ClusterTx) error
 }
 
 // claims returns the capability claims of the instance. A snapshot keeps no claim, and no instance keeps one while the
@@ -62,6 +70,16 @@ func (noCapabilityClaims) reconcileRunning(context.Context, *db.ClusterTx) error
 	return nil
 }
 
+// releaseDropped does nothing.
+func (noCapabilityClaims) releaseDropped(context.Context, *db.ClusterTx) error {
+	return nil
+}
+
+// checkRunning does nothing.
+func (noCapabilityClaims) checkRunning(context.Context) error {
+	return nil
+}
+
 // localCapabilityClaims is the capabilityClaims of an instance that keeps a capability claim on this member.
 type localCapabilityClaims struct {
 	d *common
@@ -72,14 +90,9 @@ func (c localCapabilityClaims) of(tx *db.ClusterTx) instance.InstanceClaims {
 	return instance.ClaimsOf(tx, tx.GetNodeID(), int64(c.d.id))
 }
 
-// reconcile makes the capability claims of the instance agree with its expanded config, in tx, writes the changes to
-// its volatile.<name>.unmet keys, and returns them. running tells if the instance runs.
-func (c localCapabilityClaims) reconcile(ctx context.Context, tx *db.ClusterTx, running bool) (map[string]string, error) {
-	intent := placement.IntentStart
-	if running {
-		intent = placement.IntentRunningUpdate
-	}
-
+// reconcile makes the claim of the instance agree with its expanded config for intent, in tx, writes the changes to
+// its volatile.<name>.unmet keys, and returns them.
+func (c localCapabilityClaims) reconcile(ctx context.Context, tx *db.ClusterTx, intent placement.Intent) (map[string]string, error) {
 	return c.of(tx).Reconcile(ctx, instance.ClaimSubject{
 		Type:            c.d.dbType,
 		ExpandedConfig:  c.d.expandedConfig,
@@ -102,7 +115,7 @@ func (c localCapabilityClaims) claimAtStart(ctx context.Context) (revert.Hook, e
 			return err
 		}
 
-		changes, err = c.reconcile(ctx, tx, false)
+		changes, err = c.reconcile(ctx, tx, placement.IntentStart)
 		if err != nil {
 			return err
 		}
@@ -120,15 +133,8 @@ func (c localCapabilityClaims) claimAtStart(ctx context.Context) (revert.Hook, e
 		return nil, err
 	}
 
-	for key, value := range changes {
-		if value == "" {
-			delete(c.d.localConfig, key)
-			delete(c.d.expandedConfig, key)
-		} else {
-			c.d.localConfig[key] = value
-			c.d.expandedConfig[key] = value
-		}
-	}
+	applyUnmetChanges(c.d.localConfig, changes)
+	applyUnmetChanges(c.d.expandedConfig, changes)
 
 	return func() {
 		if !held {
@@ -186,11 +192,30 @@ func (c localCapabilityClaims) hold(heldSince time.Time) {
 	}
 }
 
+// releaseDropped releases, in tx, the units of the held claim of the stopped instance that its new expanded config
+// drops, and applies the changes to the volatile.<name>.unmet keys to the local config. A stopped instance without a
+// claim hold has no claim to change. The next start claims the units that the config adds.
+func (c localCapabilityClaims) releaseDropped(ctx context.Context, tx *db.ClusterTx) error {
+	_, held, err := c.of(tx).HeldSince(ctx)
+	if err != nil || !held {
+		return err
+	}
+
+	changes, err := c.reconcile(ctx, tx, placement.IntentStoppedUpdate)
+	if err != nil {
+		return err
+	}
+
+	applyUnmetChanges(c.d.localConfig, changes)
+
+	return nil
+}
+
 // reconcileRunning makes the capability claims of a running instance agree with its expanded config, in tx, and
 // applies the changes to the volatile.<name>.unmet keys to the local config. The live change of the guest is complete
 // at this point, so it also clears the capability warnings of the instance.
 func (c localCapabilityClaims) reconcileRunning(ctx context.Context, tx *db.ClusterTx) error {
-	changes, err := c.reconcile(ctx, tx, true)
+	changes, err := c.reconcile(ctx, tx, placement.IntentRunningUpdate)
 	if err != nil {
 		return err
 	}
@@ -200,15 +225,51 @@ func (c localCapabilityClaims) reconcileRunning(ctx context.Context, tx *db.Clus
 		return err
 	}
 
-	for key, value := range changes {
-		if value == "" {
-			delete(c.d.localConfig, key)
-		} else {
-			c.d.localConfig[key] = value
-		}
-	}
+	applyUnmetChanges(c.d.localConfig, changes)
 
 	return nil
+}
+
+// errClaimCheck rolls back the transaction of checkRunning.
+var errClaimCheck = errors.New("Claim check")
+
+// checkRunning returns the error that reconcileRunning returns for the expanded config of the running instance. It
+// rolls back its transaction, so it changes nothing.
+func (c localCapabilityClaims) checkRunning(ctx context.Context) error {
+	err := c.d.state.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+		_, err := c.reconcile(ctx, tx, placement.IntentRunningUpdate)
+		if err != nil {
+			return err
+		}
+
+		return errClaimCheck
+	})
+	if errors.Is(err, errClaimCheck) {
+		return nil
+	}
+
+	return err
+}
+
+// applyUnmetChanges applies changes to the volatile.<name>.unmet keys to config: an empty value removes the key.
+func applyUnmetChanges(config map[string]string, changes map[string]string) {
+	for key, value := range changes {
+		if value == "" {
+			delete(config, key)
+		} else {
+			config[key] = value
+		}
+	}
+}
+
+// reconcileClaimsAtUpdate makes the capability claims of the instance follow its new expanded config in tx. A running
+// instance reconciles its claims, and a stopped instance with a claim hold releases the units that the config drops.
+func (d *common) reconcileClaimsAtUpdate(ctx context.Context, tx *db.ClusterTx, isRunning bool) error {
+	if isRunning {
+		return d.claims().reconcileRunning(ctx, tx)
+	}
+
+	return d.claims().releaseDropped(ctx, tx)
 }
 
 // holdCapabilityClaimsIfStopped holds the capability claim of inst when it does not run. A restart or a restore keeps

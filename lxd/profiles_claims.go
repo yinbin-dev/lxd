@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/canonical/lxd/lxd/db"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
@@ -22,29 +23,32 @@ import (
 )
 
 // claimProfileChange claims in tx the units that the new config req of profile profileName adds to each running
-// instance of insts, on the member of the instance, and keeps the units that it drops. It returns an error that names
-// the first instance that cannot apply the change while it runs.
+// instance of insts, on the member of the instance, and keeps the units that it drops. Each stopped instance with a
+// claim hold releases the units that the change drops. It returns an error that names the first instance that cannot
+// apply the change.
 func claimProfileChange(ctx context.Context, tx *db.ClusterTx, globalConfig map[string]string, insts map[int]db.InstanceArgs, profileName string, req api.ProfilePut) error {
 	if !features.IsEnabled(features.CapabilityPlacement) {
 		return nil
 	}
 
+	rows := newProfileChangeRows(tx)
 	for _, id := range slices.Sorted(maps.Keys(insts)) {
 		inst := insts[id]
 		if profileChangeKeepsClaim(globalConfig, inst, profileName, req) {
 			continue
 		}
 
-		running, err := profileInstanceRuns(ctx, tx, globalConfig, inst)
+		running, err := profileInstanceRuns(ctx, rows, globalConfig, inst)
 		if err != nil {
 			return err
 		}
 
 		if !running {
-			continue // The next start of the instance uses the new config.
+			err = releaseProfileChangeInstance(ctx, rows, globalConfig, inst, profileName, req)
+		} else {
+			err = claimProfileChangeInstance(ctx, rows, globalConfig, inst, profileName, req)
 		}
 
-		err = claimProfileChangeInstance(ctx, tx, globalConfig, inst, profileName, req)
 		if err != nil {
 			return fmt.Errorf("Instance %q in project %q cannot apply the profile change: %w", inst.Name, inst.Project, err)
 		}
@@ -53,24 +57,24 @@ func claimProfileChange(ctx context.Context, tx *db.ClusterTx, globalConfig map[
 	return nil
 }
 
-// profileInstanceRuns reports in tx whether inst runs. The power state RUNNING also stays on an instance that an
-// evacuation or a host shutdown stopped. A stop releases the claim, so an instance whose config gives a claim runs only
-// while it holds one on its member.
-func profileInstanceRuns(ctx context.Context, tx *db.ClusterTx, globalConfig map[string]string, inst db.InstanceArgs) (bool, error) {
+// profileInstanceRuns reports from rows whether inst runs. The power state RUNNING also stays on an instance that an
+// evacuation or a host shutdown stopped. No instance runs on an evacuated member. A stop releases the claim, or holds
+// it, so an instance whose config gives a claim runs only while it holds one on its member without a claim hold.
+func profileInstanceRuns(ctx context.Context, rows *profileChangeRows, globalConfig map[string]string, inst db.InstanceArgs) (bool, error) {
 	if inst.Snapshot {
 		return false, nil
 	}
 
-	config, err := dbCluster.GetInstanceConfig(ctx, tx.Tx(), inst.ID)
+	power, err := rows.powerState(ctx, inst.ID)
 	if err != nil {
 		return false, err
 	}
 
-	if config["volatile.last_state.power"] != instance.PowerStateRunning {
+	if power != instance.PowerStateRunning {
 		return false, nil
 	}
 
-	member, err := profileInstanceMember(ctx, tx, inst)
+	member, err := rows.member(ctx, inst)
 	if err != nil || member.State == db.ClusterMemberStateEvacuated {
 		return false, err
 	}
@@ -91,26 +95,114 @@ func profileInstanceRuns(ctx context.Context, tx *db.ClusterTx, globalConfig map
 		return true, nil
 	}
 
-	claim, err := dbCluster.GetInstanceClaim(ctx, tx.Tx(), member.ID, int64(inst.ID))
+	claim, err := rows.claim(ctx, member.ID, int64(inst.ID))
+	if err != nil || claim.IsEmpty() {
+		return false, err
+	}
+
+	held, err := rows.held(ctx, member.ID, int64(inst.ID))
 	if err != nil {
 		return false, err
 	}
 
-	return !claim.IsEmpty(), nil
+	return !held, nil
 }
 
-// profileInstanceMember returns the member of inst.
-func profileInstanceMember(ctx context.Context, tx *db.ClusterTx, inst db.InstanceArgs) (db.NodeInfo, error) {
-	if inst.Node == "" {
-		return tx.GetNodeByID(ctx, tx.GetNodeID())
+// profileChangeRows reads in the transaction of a profile change the power state of the instances, the members, and
+// the claims and the claim holds of each member, each one time.
+type profileChangeRows struct {
+	tx      *db.ClusterTx
+	power   map[int]map[string]string
+	members map[string]db.NodeInfo
+	claims  map[int64]map[int64]dbCluster.InstanceClaim
+	holds   map[int64]map[int64]time.Time
+}
+
+// newProfileChangeRows returns the profileChangeRows of tx.
+func newProfileChangeRows(tx *db.ClusterTx) *profileChangeRows {
+	return &profileChangeRows{
+		tx:     tx,
+		claims: map[int64]map[int64]dbCluster.InstanceClaim{},
+		holds:  map[int64]map[int64]time.Time{},
+	}
+}
+
+// powerState returns the volatile.last_state.power of instance instanceID.
+func (r *profileChangeRows) powerState(ctx context.Context, instanceID int) (string, error) {
+	key := "volatile.last_state.power"
+	if r.power == nil {
+		power, err := dbCluster.GetConfig(ctx, r.tx.Tx(), "instance", dbCluster.ConfigFilter{Key: &key})
+		if err != nil {
+			return "", err
+		}
+
+		r.power = power
 	}
 
-	return tx.GetNodeByName(ctx, inst.Node)
+	return r.power[instanceID][key], nil
+}
+
+// member returns the member of inst. An instance without a member is on the local member.
+func (r *profileChangeRows) member(ctx context.Context, inst db.InstanceArgs) (db.NodeInfo, error) {
+	if r.members == nil {
+		nodes, err := r.tx.GetNodes(ctx)
+		if err != nil {
+			return db.NodeInfo{}, err
+		}
+
+		r.members = make(map[string]db.NodeInfo, len(nodes)+1)
+		for _, node := range nodes {
+			r.members[node.Name] = node
+			if node.ID == r.tx.GetNodeID() {
+				r.members[""] = node
+			}
+		}
+	}
+
+	member, ok := r.members[inst.Node]
+	if !ok {
+		return db.NodeInfo{}, api.StatusErrorf(http.StatusNotFound, "Cluster member %q not found", inst.Node)
+	}
+
+	return member, nil
+}
+
+// claim returns the claim of instance instanceID on member memberID.
+func (r *profileChangeRows) claim(ctx context.Context, memberID int64, instanceID int64) (dbCluster.InstanceClaim, error) {
+	claims, ok := r.claims[memberID]
+	if !ok {
+		var err error
+		claims, err = dbCluster.GetNodeInstanceClaims(ctx, r.tx.Tx(), memberID)
+		if err != nil {
+			return dbCluster.InstanceClaim{}, err
+		}
+
+		r.claims[memberID] = claims
+	}
+
+	return claims[instanceID], nil
+}
+
+// held reports whether instance instanceID on member memberID has a claim hold.
+func (r *profileChangeRows) held(ctx context.Context, memberID int64, instanceID int64) (bool, error) {
+	holds, ok := r.holds[memberID]
+	if !ok {
+		var err error
+		holds, err = dbCluster.GetNodeClaimHolds(ctx, r.tx.Tx(), memberID)
+		if err != nil {
+			return false, err
+		}
+
+		r.holds[memberID] = holds
+	}
+
+	_, held := holds[instanceID]
+	return held, nil
 }
 
 // claimProfileChangeInstance claims in tx the units that the new config req of profile profileName adds to the running
 // instance inst.
-func claimProfileChangeInstance(ctx context.Context, tx *db.ClusterTx, globalConfig map[string]string, inst db.InstanceArgs, profileName string, req api.ProfilePut) error {
+func claimProfileChangeInstance(ctx context.Context, rows *profileChangeRows, globalConfig map[string]string, inst db.InstanceArgs, profileName string, req api.ProfilePut) error {
 	newProfiles := profilesWithChange(inst.Profiles, profileName, req)
 	oldConfig := instancetype.ExpandInstanceConfig(globalConfig, inst.Config, inst.Profiles)
 	newConfig := instancetype.ExpandInstanceConfig(globalConfig, inst.Config, newProfiles)
@@ -129,17 +221,44 @@ func claimProfileChangeInstance(ctx context.Context, tx *db.ClusterTx, globalCon
 		}
 	}
 
-	member, err := profileInstanceMember(ctx, tx, inst)
+	member, err := rows.member(ctx, inst)
 	if err != nil {
 		return err
 	}
 
-	_, err = instance.ClaimsOn(tx, member, int64(inst.ID)).Reconcile(ctx, instance.ClaimSubject{
+	_, err = instance.ClaimsOn(rows.tx, member, int64(inst.ID)).Reconcile(ctx, instance.ClaimSubject{
 		Type:            inst.Type,
 		ExpandedConfig:  newConfig,
 		ExpandedDevices: newDevices,
 		LocalConfig:     inst.Config,
 	}, placement.IntentProfileChange)
+	return err
+}
+
+// releaseProfileChangeInstance releases in tx the units that the new config req of profile profileName drops from the
+// stopped instance inst, when inst has a claim hold. The next start claims the units that the change adds.
+func releaseProfileChangeInstance(ctx context.Context, rows *profileChangeRows, globalConfig map[string]string, inst db.InstanceArgs, profileName string, req api.ProfilePut) error {
+	if inst.Snapshot {
+		return nil
+	}
+
+	member, err := rows.member(ctx, inst)
+	if err != nil {
+		return err
+	}
+
+	held, err := rows.held(ctx, member.ID, int64(inst.ID))
+	if err != nil || !held {
+		return err
+	}
+
+	newProfiles := profilesWithChange(inst.Profiles, profileName, req)
+	_, err = instance.ClaimsOn(rows.tx, member, int64(inst.ID)).Reconcile(ctx, instance.ClaimSubject{
+		Type:            inst.Type,
+		ExpandedConfig:  instancetype.ExpandInstanceConfig(globalConfig, inst.Config, newProfiles),
+		ExpandedDevices: instancetype.ExpandInstanceDevices(inst.Devices.Clone(), newProfiles),
+		LocalConfig:     inst.Config,
+	}, placement.IntentStoppedUpdate)
 	return err
 }
 

@@ -20,6 +20,8 @@ func TestClaims(t *testing.T) {
 	hook()
 	snapshot.claims().hold(time.Now())
 	require.NoError(t, snapshot.claims().reconcileRunning(context.Background(), nil))
+	require.NoError(t, snapshot.claims().releaseDropped(context.Background(), nil))
+	require.NoError(t, snapshot.claims().checkRunning(context.Background()))
 
 	// An instance keeps a claim only while the capability_placement preview is on.
 	d := &common{}

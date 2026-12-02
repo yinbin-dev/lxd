@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,7 +97,22 @@ func TestClaimProfileChange(t *testing.T) {
 		wantStatus int
 		wantCPUs   int
 		stopped    bool // The instance holds no claim, as after an evacuation that stopped it.
+		held       bool // The instance holds its claim with a claim hold, as after a stop.
 	}{
+		{
+			name:     "An instance that an evacuation stopped with a claim hold keeps its CPUs",
+			inst:     args(1, instancetype.Container, running),
+			req:      api.ProfilePut{Config: map[string]string{"limits.cpu": "4", "limits.cpu.pool": "dedicated"}},
+			held:     true,
+			wantCPUs: 2,
+		},
+		{
+			name:     "A stopped instance with a claim hold releases the CPUs that a smaller count drops",
+			inst:     args(1, instancetype.Container, map[string]string{}),
+			req:      api.ProfilePut{Config: map[string]string{"limits.cpu": "1", "limits.cpu.pool": "dedicated"}},
+			held:     true,
+			wantCPUs: 1,
+		},
 		{
 			name:     "A stopped instance claims nothing",
 			inst:     args(1, instancetype.Container, map[string]string{}),
@@ -165,7 +181,11 @@ func TestClaimProfileChange(t *testing.T) {
 					InstanceID:  1,
 					Requirement: requirement,
 				})
-				return err
+				if err != nil || !test.held {
+					return err
+				}
+
+				return dbCluster.SetInstanceClaimHold(ctx, tx.Tx(), 1, time.Now())
 			})
 			require.NoError(t, err)
 

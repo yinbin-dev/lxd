@@ -4124,6 +4124,12 @@ func (d *lxc) Update(ctx context.Context, args db.InstanceArgs, actionType insta
 		if err != nil {
 			return err
 		}
+
+		// The claims must agree with the new config before the live change, so a rejected change changes nothing.
+		err = d.claims().checkRunning(ctx)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Use the device interface to apply update changes.
@@ -4492,13 +4498,10 @@ func (d *lxc) Update(ctx context.Context, args db.InstanceArgs, actionType insta
 			return err
 		}
 
-		// The capability claims of a running instance follow the new config, in the transaction that writes it.
-		// A stopped instance holds no claim.
-		if isRunning {
-			err = d.claims().reconcileRunning(ctx, tx)
-			if err != nil {
-				return err
-			}
+		// The capability claims follow the new config, in the transaction that writes it.
+		err = d.reconcileClaimsAtUpdate(ctx, tx, isRunning)
+		if err != nil {
+			return err
 		}
 
 		err = cluster.UpdateInstanceConfig(ctx, tx.Tx(), int64(object.ID), d.localConfig)

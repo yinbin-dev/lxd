@@ -120,6 +120,53 @@ func ReleaseInstanceClaimsOffNode(ctx context.Context, tx *sql.Tx, instanceID in
 		`instance_id = ? AND node_id != ?`, []any{instanceID, nodeID})
 }
 
+// GetInstanceClaimNodesOffNode returns the members, other than nodeID, where instanceID holds usage rows or dedicated
+// CPUs.
+func GetInstanceClaimNodesOffNode(ctx context.Context, tx *sql.Tx, instanceID int64, nodeID int64) ([]int64, error) {
+	return selectIDs(ctx, tx, `
+SELECT inv.node_id FROM instance_resource_usage u
+  JOIN nodes_resource_inventory inv ON inv.id = u.node_resource_inventory_id
+ WHERE u.instance_id = ? AND inv.node_id != ?
+UNION
+SELECT node_id FROM nodes_cpus WHERE instance_id = ? AND node_id != ?
+ORDER BY 1`, instanceID, nodeID, instanceID, nodeID)
+}
+
+// GetForeignInstanceClaims returns the instances that hold usage rows or dedicated CPUs on member nodeID, and whose
+// instance row names a different member. A move that did not finish leaves such claims on its target.
+func GetForeignInstanceClaims(ctx context.Context, tx *sql.Tx, nodeID int64) ([]int64, error) {
+	return selectIDs(ctx, tx, `
+SELECT u.instance_id FROM instance_resource_usage u
+  JOIN nodes_resource_inventory inv ON inv.id = u.node_resource_inventory_id
+  JOIN instances i ON i.id = u.instance_id
+ WHERE inv.node_id = ? AND i.node_id != ?
+UNION
+SELECT c.instance_id FROM nodes_cpus c
+  JOIN instances i ON i.id = c.instance_id
+ WHERE c.node_id = ? AND i.node_id != ?
+ORDER BY 1`, nodeID, nodeID, nodeID, nodeID)
+}
+
+// selectIDs returns the first column of the rows of stmt with args.
+func selectIDs(ctx context.Context, tx *sql.Tx, stmt string, args ...any) ([]int64, error) {
+	ids := []int64{}
+	err := query.Scan(ctx, tx, stmt, func(scan func(dest ...any) error) error {
+		var id int64
+		err := scan(&id)
+		if err != nil {
+			return err
+		}
+
+		ids = append(ids, id)
+		return nil
+	}, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	return ids, nil
+}
+
 // ReleaseInstanceClaimsOnNode releases the claims of instanceID on member nodeID: the usage rows of its inventory, and
 // the dedicated CPUs that the instance holds there.
 func ReleaseInstanceClaimsOnNode(ctx context.Context, tx *sql.Tx, instanceID int64, nodeID int64) error {

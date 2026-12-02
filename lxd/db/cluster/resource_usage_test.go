@@ -155,3 +155,58 @@ func TestReleaseInstanceClaimsOnNode(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []int64{2}, usageNodes)
 }
+
+func TestForeignInstanceClaims(t *testing.T) {
+	db := newInventoryTestDB(t)
+	ctx := t.Context()
+
+	_, err := db.ExecContext(ctx, `INSERT INTO nodes (id, name, description, address, schema, api_extensions, arch) VALUES (2, 'n2', '', '10.0.0.2', 1, 1, 2)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO instances (id, node_id, name, architecture, type, project_id, description) VALUES (2, 2, 'c2', 1, 0, 1, '')`)
+	require.NoError(t, err)
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	for _, nodeID := range []int64{1, 2} {
+		shared := []InventoryRow{{ResourceType: ResourceTypeCPUShared, GroupKey: "numa0", Capacity: 4, Overcommit: 100}}
+		require.NoError(t, ReplaceNodeCPUClassification(ctx, tx, nodeID, []CPURow{{CPU: 0, Pool: ResourceTypeCPUDedicated}}, shared))
+	}
+
+	// Instance 1 is on member 1, and holds a dedicated CPU on member 2. Instance 2 is on member 2, and holds shared
+	// capacity on member 1 and on member 2.
+	require.NoError(t, ClaimDedicatedCPUs(ctx, tx, 2, 1, []int64{0}))
+	for _, nodeID := range []int64{1, 2} {
+		rows, err := GetNodeResourceInventory(ctx, tx, nodeID, ResourceTypeCPUShared)
+		require.NoError(t, err)
+		require.NoError(t, ClaimUnits(ctx, tx, rows[0].ID, 1, 2, ""))
+	}
+
+	nodes, err := GetInstanceClaimNodesOffNode(ctx, tx, 1, 1)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{2}, nodes)
+
+	nodes, err = GetInstanceClaimNodesOffNode(ctx, tx, 2, 2)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{1}, nodes)
+
+	foreign, err := GetForeignInstanceClaims(ctx, tx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{2}, foreign)
+
+	foreign, err = GetForeignInstanceClaims(ctx, tx, 2)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{1}, foreign)
+
+	// After the releases, no member holds a foreign claim.
+	require.NoError(t, ReleaseInstanceClaimsOnNode(ctx, tx, 1, 2))
+	require.NoError(t, ReleaseInstanceClaimsOnNode(ctx, tx, 2, 1))
+	foreign, err = GetForeignInstanceClaims(ctx, tx, 1)
+	require.NoError(t, err)
+	assert.Empty(t, foreign)
+	nodes, err = GetInstanceClaimNodesOffNode(ctx, tx, 1, 1)
+	require.NoError(t, err)
+	assert.Empty(t, nodes)
+}

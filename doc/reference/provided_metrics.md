@@ -219,6 +219,47 @@ time() - lxd_replicator_last_success_timestamp > 3600
 lxd_replicator_last_success_timestamp == 0
 ```
 
+(capability-placement-metrics)=
+## Capability placement metrics
+
+With the `capability_placement` feature preview, each member also reports the metrics of capability-based placement.
+See {ref}`cluster-capabilities`.
+
+```{list-table}
+   :header-rows: 1
+
+* - Metric
+  - Description
+* - `lxd_capability_units_total`
+  - Units of each resource type on the member, after overcommit
+* - `lxd_capability_units_available`
+  - Units of each resource type that placement can still give out on the member
+* - `lxd_cpu_shared_allocated`
+  - Shared CPU capacity that instances hold on each NUMA node
+* - `lxd_cpu_shared_capacity`
+  - Shared CPU capacity of each NUMA node, after overcommit
+* - `lxd_cpu_shared_load`
+  - Load of the shared CPUs of each NUMA node in assignments, with the label `stat`: `max`, `mean`, `min`, or `cap`
+* - `lxd_cpu_split_instances`
+  - Instances whose CPUs do not keep cache locality, with the labels `pool`, `level` (`l1`, `l2`, or `l3`), and `reason` (`size`, `fragmentation`, or `balance`)
+* - `lxd_cpu_topology_unknown`
+  - 1 when the member reports no usable core topology
+* - `lxd_devices_without_numa_node`
+  - GPUs and network cards for which the kernel reports no NUMA node
+* - `lxd_capability_apply_failed_cpus`
+  - CPUs that a running instance holds in its claim, and that its guest does not use, after a live CPU change failed
+* - `lxd_capability_move_incomplete`
+  - 1 for a guest that runs on the member while its instance row names a different member
+* - `lxd_placement_capability_failures_total`
+  - Placements and starts that failed because no member had the capacity
+* - `lxd_placement_preference_unmet_total`
+  - Placements and starts that were successful without a unit that the instance only preferred
+* - `lxd_placement_capability_unpinned_total`
+  - Claimed accelerators whose NUMA node does not hold all CPUs and the memory of the instance
+* - `lxd_placement_cpu_spanned_nodes_total`
+  - CPU claims without an accelerator that use more than one NUMA node
+```
+
 ## Related topics
 
 How-to guides:

@@ -149,6 +149,34 @@ func (w CapabilityWarnings) resolve(ctx context.Context, tx *db.ClusterTx, typeC
 	return nil
 }
 
+// EnsureMoveIncomplete records InstanceMoveIncomplete with message for the instance on the local member when the
+// instance has no unresolved one. The guest of the instance runs on this member, and its row names a different member.
+func (w CapabilityWarnings) EnsureMoveIncomplete(ctx context.Context, tx *db.ClusterTx, message string) error {
+	localName, err := tx.GetLocalNodeName(ctx)
+	if err != nil {
+		return err
+	}
+
+	warnings, err := w.warnings(ctx, tx, warningtype.InstanceMoveIncomplete, localName)
+	if err != nil {
+		return err
+	}
+
+	for _, warning := range warnings {
+		if warning.Status != warningtype.StatusResolved {
+			return nil
+		}
+	}
+
+	return tx.UpsertWarningLocalNode(ctx, w.Project, entity.TypeInstance, w.ID, warningtype.InstanceMoveIncomplete, message)
+}
+
+// ResolveMoveIncomplete resolves InstanceMoveIncomplete of the instance on the local member. No guest of the instance
+// runs on this member at this point.
+func (w CapabilityWarnings) ResolveMoveIncomplete(ctx context.Context, tx *db.ClusterTx) error {
+	return w.resolve(ctx, tx, warningtype.InstanceMoveIncomplete)
+}
+
 // Clear deletes InstanceCapabilityApplyFailed of the instance with its gauge series, and resolves
 // InstanceCapabilityClaimFailed of the instance, on the local member. The claims and the guest of the instance agree
 // with its config at this point.

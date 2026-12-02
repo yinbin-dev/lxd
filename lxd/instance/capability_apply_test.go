@@ -156,3 +156,43 @@ func TestCapabilityWarningsClear(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestMoveIncomplete(t *testing.T) {
+	clusterDB, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	v9 := CapabilityWarnings{
+		Project: api.ProjectDefaultName,
+		Name:    "v9",
+		Type:    instancetype.VM,
+		ID:      9,
+	}
+
+	err := clusterDB.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		_, err := tx.Tx().ExecContext(ctx, `INSERT INTO instances (id, node_id, name, architecture, type, project_id, description) VALUES (9, 1, 'v9', 2, 1, 1, '')`)
+		require.NoError(t, err)
+
+		localName, err := tx.GetLocalNodeName(ctx)
+		require.NoError(t, err)
+
+		found := func() []dbCluster.Warning {
+			warnings, err := v9.warnings(ctx, tx, warningtype.InstanceMoveIncomplete, localName)
+			require.NoError(t, err)
+			return warnings
+		}
+
+		// Two ensures give one warning with a count of 1.
+		require.NoError(t, v9.EnsureMoveIncomplete(ctx, tx, "The guest runs here"))
+		require.NoError(t, v9.EnsureMoveIncomplete(ctx, tx, "The guest runs here"))
+		require.Len(t, found(), 1)
+		assert.Equal(t, 1, found()[0].Count)
+
+		// A resolve resolves it, and a new ensure opens it again.
+		require.NoError(t, v9.ResolveMoveIncomplete(ctx, tx))
+		assert.Equal(t, warningtype.StatusResolved, found()[0].Status)
+		require.NoError(t, v9.EnsureMoveIncomplete(ctx, tx, "The guest runs here"))
+		assert.Equal(t, warningtype.StatusNew, found()[0].Status)
+		return nil
+	})
+	require.NoError(t, err)
+}

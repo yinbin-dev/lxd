@@ -57,9 +57,6 @@ type CapabilityRequirement = models.CapabilityRequirement
 // ClaimPlan holds the units that placement selected on one member.
 type ClaimPlan = models.ClaimPlan
 
-// UnmetPreference is a preference that a claim plan does not supply.
-type UnmetPreference = models.UnmetPreference
-
 // CPUPool is one pool of the CPUs of a member that a claim takes from.
 type CPUPool = models.CPUPool
 
@@ -154,14 +151,13 @@ func newPlacementArgs(ctx context.Context, tx *db.ClusterTx, req Request) (*mode
 }
 
 // PlaceInstance applies the placement stages to req.Candidates and returns the most preferred
-// cluster member that remains, with the claim plan on that member, or a nil plan when the request has
-// no capability requirement. When a stage excludes every candidate, the error wraps
+// cluster member that remains. When a stage excludes every candidate, the error wraps
 // ErrNoEligibleCandidate (check with errors.Is) and the reason. Any other failure is returned as-is,
 // including the NotFound error for an empty candidates list.
-func PlaceInstance(ctx context.Context, tx *db.ClusterTx, req Request) (*db.NodeInfo, *ClaimPlan, error) {
+func PlaceInstance(ctx context.Context, tx *db.ClusterTx, req Request) (*db.NodeInfo, error) {
 	args, err := newPlacementArgs(ctx, tx, req)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	stages := []engine.Stage{
@@ -203,16 +199,11 @@ func PlaceInstance(ctx context.Context, tx *db.ClusterTx, req Request) (*db.Node
 	for _, stage := range stages {
 		err := placementEngine.Apply(stage)
 		if err != nil {
-			return nil, nil, placementError(err)
+			return nil, placementError(err)
 		}
 	}
 
-	member, err := placementEngine.Result()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return member, args.ClaimPlan, nil
+	return placementEngine.Result()
 }
 
 // PlanClaim runs the capability stages on target alone, for an instance that a client placed on target. It returns

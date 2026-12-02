@@ -1535,7 +1535,7 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
 	var targetMemberInfo *db.NodeInfo
 	var targetGroupName string
 	var placementGroupName string
-	var claimPlan *placement.ClaimPlan
+	var claimMember *db.NodeInfo
 	var imageAuthorizationChecker func(ctx context.Context) error
 	var imageRegistry *api.ImageRegistry
 	var remoteServer lxd.ImageServer
@@ -1878,7 +1878,7 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
 		}
 
 		if s.ServerClustered && !clusterNotification && targetMemberInfo == nil {
-			targetMemberInfo, claimPlan, placementGroupName, err = instancesPostPlace(ctx, s, tx, createInput, sourceInst, allMembers, targetGroupName)
+			targetMemberInfo, placementGroupName, err = instancesPostPlace(ctx, s, tx, createInput, sourceInst, allMembers, targetGroupName)
 			if err != nil {
 				return err
 			}
@@ -1893,7 +1893,7 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
 				return err
 			}
 
-			claimPlan, err = instancesPostPlanTarget(ctx, tx, *targetMemberInfo, createInput.capability)
+			err = instancesPostCheckTarget(ctx, tx, *targetMemberInfo, createInput.capability)
 			if err != nil {
 				return err
 			}
@@ -1904,10 +1904,12 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
 				return err
 			}
 
-			claimPlan, err = instancesPostPlanTarget(ctx, tx, localMember, createInput.capability)
+			err = instancesPostCheckTarget(ctx, tx, localMember, createInput.capability)
 			if err != nil {
 				return err
 			}
+
+			claimMember = &localMember
 		}
 
 		if !clusterNotification {
@@ -1939,19 +1941,19 @@ func instancesPost(d *Daemon, r *http.Request) response.Response {
 				clusterGroup = targetGroupName
 			}
 
-			// An instance holds a claim only while it runs. Thus, only a request that starts the instance claims here,
-			// and the row records each preferred device that gets no unit. The start keeps the claim.
-			if req.Start {
-				req.Config = instancesPostRecordUnmet(req.Config, claimPlan)
-			}
-
 			createReq, err = instancesPostCreateRecord(ctx, s, tx, createInput, sourceImage, targetMemberInfo, clusterGroup)
 			if err != nil {
 				return err
 			}
 
-			if req.Start {
-				err = placement.WriteClaim(ctx, tx, claimPlan, int64(createReq.ID))
+			// An instance holds a claim only while it runs. Thus, only a request that starts the instance claims here,
+			// and the row records each preferred device that gets no unit. The start keeps the claim.
+			if targetMemberInfo != nil {
+				claimMember = targetMemberInfo
+			}
+
+			if req.Start && claimMember != nil && createInput.capability != nil {
+				_, err = instance.ClaimsOn(tx, *claimMember, int64(createReq.ID)).Reconcile(ctx, instancesPostClaimSubject(s, createInput), placement.IntentCreate)
 				if err != nil {
 					return err
 				}

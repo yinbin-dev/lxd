@@ -36,7 +36,7 @@ func TestPlaceInstanceSkipsStagesWithNoInputs(t *testing.T) {
 	require.NoError(t, err)
 
 	err = testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
-		selected, _, err := PlaceInstance(ctx, tx, Request{Candidates: []db.NodeInfo{candidate}})
+		selected, err := PlaceInstance(ctx, tx, Request{Candidates: []db.NodeInfo{candidate}})
 		require.NoError(t, err)
 		require.Equal(t, candidate, *selected)
 		return nil
@@ -55,7 +55,7 @@ func TestPlaceInstanceWrapsErrNoEligibleCandidate(t *testing.T) {
 			ID:   1,
 			Name: "member01",
 		}}
-		_, _, err := PlaceInstance(ctx, tx, Request{
+		_, err := PlaceInstance(ctx, tx, Request{
 			Candidates:       notInGroup,
 			ClusterGroupName: "g1",
 		})
@@ -74,7 +74,7 @@ func TestPlaceInstanceEmptyCandidatesIsNotFound(t *testing.T) {
 	defer cleanup()
 
 	err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
-		_, _, err := PlaceInstance(ctx, tx, Request{})
+		_, err := PlaceInstance(ctx, tx, Request{})
 		require.True(t, api.StatusErrorCheck(err, http.StatusNotFound))
 		require.NotErrorIs(t, err, ErrNoEligibleCandidate)
 		return nil
@@ -111,7 +111,7 @@ func TestPlaceInstanceFiltersByClusterGroup(t *testing.T) {
 
 	err = testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
 		// outOfGroup is listed first so that a pass-through would pick it on the tie.
-		selected, _, err := PlaceInstance(ctx, tx, Request{
+		selected, err := PlaceInstance(ctx, tx, Request{
 			Candidates:       []db.NodeInfo{outOfGroup, inGroup},
 			ClusterGroupName: "g1",
 		})
@@ -164,14 +164,14 @@ func TestPlaceInstanceEvacuationIgnoresSourceMemberInstances(t *testing.T) {
 
 		// Not evacuating: the source already hosts an instance of the group, so spread/strict
 		// excludes it and nothing remains.
-		_, _, err = PlaceInstance(ctx, tx, Request{
+		_, err = PlaceInstance(ctx, tx, Request{
 			Candidates:     []db.NodeInfo{source},
 			PlacementGroup: pg,
 		})
 		require.ErrorIs(t, err, ErrNoEligibleCandidate)
 
 		// Evacuating: that instance is about to leave the source, so the source is eligible again.
-		selected, _, err := PlaceInstance(ctx, tx, Request{
+		selected, err := PlaceInstance(ctx, tx, Request{
 			Candidates:     []db.NodeInfo{source},
 			PlacementGroup: pg,
 			Evacuation:     true,
@@ -207,7 +207,7 @@ func TestPlaceInstancePassesThroughNonPlacementFailures(t *testing.T) {
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
 
-		_, _, err := PlaceInstance(cancelled, tx, Request{Candidates: []db.NodeInfo{candidate}})
+		_, err := PlaceInstance(cancelled, tx, Request{Candidates: []db.NodeInfo{candidate}})
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrNoEligibleCandidate)
 		require.ErrorIs(t, err, context.Canceled)
@@ -269,7 +269,7 @@ func TestPlaceInstanceEvacuationSkipsEvacuatedMember(t *testing.T) {
 
 		// While the source counts, the footprint {source, other} is at the cap, so the unused third host
 		// is rejected.
-		_, _, err := PlaceInstance(ctx, tx, Request{
+		_, err := PlaceInstance(ctx, tx, Request{
 			Candidates: []db.NodeInfo{third},
 			Project:    project,
 			Evacuation: true,
@@ -281,7 +281,7 @@ func TestPlaceInstanceEvacuationSkipsEvacuatedMember(t *testing.T) {
 		err = tx.UpdateNodeStatus(source.ID, db.ClusterMemberStateEvacuated)
 		require.NoError(t, err)
 
-		selected, _, err := PlaceInstance(ctx, tx, Request{
+		selected, err := PlaceInstance(ctx, tx, Request{
 			Candidates: []db.NodeInfo{third},
 			Project:    project,
 			Evacuation: true,
@@ -368,7 +368,7 @@ func TestPlaceInstancePreferenceFallsBackForLaterRequirement(t *testing.T) {
 
 		// Without a cap, spreading within fd1 picks the unused host. The loads are tied and
 		// member01 is listed first, so only the preference gives this result.
-		selected, _, err := PlaceInstance(ctx, tx, Request{
+		selected, err := PlaceInstance(ctx, tx, Request{
 			Candidates:     []db.NodeInfo{used, unused},
 			PlacementGroup: pg,
 			Project:        api.Project{Name: "default"},
@@ -383,7 +383,7 @@ func TestPlaceInstancePreferenceFallsBackForLaterRequirement(t *testing.T) {
 			Config: map[string]string{"limits.placement.hosts.max": "1"},
 		}
 
-		selected, _, err = PlaceInstance(ctx, tx, Request{
+		selected, err = PlaceInstance(ctx, tx, Request{
 			Candidates:     []db.NodeInfo{used, unused},
 			PlacementGroup: pg,
 			Project:        capped,

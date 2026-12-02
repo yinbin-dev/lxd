@@ -62,15 +62,18 @@ func TestPlaceInstanceAndWriteClaim(t *testing.T) {
 	err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
 		member := seedClaimMember(t, tx, ctx)
 
-		selected, plan, err := PlaceInstance(ctx, tx, Request{Candidates: []db.NodeInfo{member}, Capability: requirement})
+		selected, err := PlaceInstance(ctx, tx, Request{Candidates: []db.NodeInfo{member}, Capability: requirement})
 		require.NoError(t, err)
 		require.Equal(t, member.ID, selected.ID)
+
+		plan, err := PlanClaim(ctx, tx, member, Request{Capability: requirement})
+		require.NoError(t, err)
 		require.NotNil(t, plan)
 		assert.Len(t, plan.DedicatedCPUs, 4)
 		require.NoError(t, WriteClaim(ctx, tx, plan, 1))
 
 		// The GPU is taken. A second instance with the same requirement finds no eligible member.
-		_, _, err = PlaceInstance(ctx, tx, Request{Candidates: []db.NodeInfo{member}, Capability: requirement})
+		_, err = PlaceInstance(ctx, tx, Request{Candidates: []db.NodeInfo{member}, Capability: requirement})
 		require.ErrorIs(t, err, ErrNoEligibleCandidate)
 
 		// The same plan again fails its guarded writes.
@@ -86,14 +89,14 @@ func TestPlaceInstanceAndWriteClaim(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestPlaceInstanceWithoutCapabilityReturnsNoPlan(t *testing.T) {
+func TestPlanClaimWithoutCapabilityReturnsNoPlan(t *testing.T) {
 	testCluster, cleanup := db.NewTestCluster(t)
 	defer cleanup()
 
 	err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
 		member := seedClaimMember(t, tx, ctx)
 
-		_, plan, err := PlaceInstance(ctx, tx, Request{Candidates: []db.NodeInfo{member}})
+		plan, err := PlanClaim(ctx, tx, member, Request{})
 		require.NoError(t, err)
 		assert.Nil(t, plan)
 		return nil

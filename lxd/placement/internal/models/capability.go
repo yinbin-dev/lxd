@@ -161,8 +161,7 @@ type UnmetPreference struct {
 	Reason       string                 // reserve, rank, or capacity.
 }
 
-// ClaimPlan holds the units that ClaimCapability selected on one member. WriteClaim writes it with the ID of the
-// instance, in the transaction that writes the instance row.
+// ClaimPlan holds the units that ClaimCapability selected on one member.
 type ClaimPlan struct {
 	Member        db.NodeInfo
 	Rung          ClaimRung

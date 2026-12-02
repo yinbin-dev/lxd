@@ -2175,7 +2175,7 @@ func evacuateClusterSelectTarget(ctx context.Context, s *state.State, inst insta
 			}
 		}
 
-		targetMemberInfo, _, err = placement.PlaceInstance(ctx, tx, placement.Request{
+		targetMemberInfo, err = placement.PlaceInstance(ctx, tx, placement.Request{
 			Candidates:             candidateMembers,
 			PlacementGroup:         apiPlacementGroup,
 			ClusterGroupName:       clusterGroupName,

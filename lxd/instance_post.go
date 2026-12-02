@@ -1390,7 +1390,7 @@ func instancePostPlaceMove(ctx context.Context, tx *db.ClusterTx, inst instance.
 		return nil, err
 	}
 
-	target, _, err := placement.PlaceInstance(ctx, tx, placement.Request{
+	target, err := placement.PlaceInstance(ctx, tx, placement.Request{
 		Candidates: candidates,
 		Project:    targetProject,
 		Capability: capability,

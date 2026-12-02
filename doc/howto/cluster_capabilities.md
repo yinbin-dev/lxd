@@ -120,6 +120,61 @@ You cannot add a GPU or an accelerated NIC to a running instance, and a running 
 Stop the instance first.
 A change to a stopped instance takes effect at its next start.
 
+## Change a profile
+
+A profile change claims, in one step, the units that it adds to each running instance that uses the profile, on all members.
+When one running instance cannot get its units, or cannot apply the change while it runs, LXD rejects the full change.
+The error names that instance.
+A stopped instance gets the change at its next start.
+
+The live change of the CPUs of a running instance can still fail after LXD saves the profile, for example when QEMU cannot add the CPUs.
+The instance then holds CPUs that its guest does not use.
+LXD records the warning `The guest of the instance does not use all CPUs of its claim`, and applies the CPUs again at most five times in 31 minutes.
+A start, a stop, a move, or a configuration change of the instance that succeeds removes the warning.
+To correct the instance yourself, restart it or revert the profile change.
+
+## Move an instance
+
+A move of a running instance claims the units on the target member before the instance moves, with the configuration that the instance has after the move.
+When the move fails, the target member releases the units within one minute.
+
+If a live migration stops after the guest started on the target member, the guest can run on a member that the instance does not show as its location.
+LXD then keeps the units of the guest, and records the warning `The guest of the instance runs on a member that its instance row does not name`.
+Stop the guest on the target member to correct the instance.
+
+## Set alerts
+
+Use these Prometheus alert rules for the {ref}`capability-placement-metrics`:
+
+```yaml
+groups:
+  - name: lxd-capability-placement
+    rules:
+      - alert: LXDCapabilityApplyFailed
+        expr: lxd_capability_apply_failed_cpus > 0
+        for: 45m
+        annotations:
+          summary: "{{ $labels.project }}/{{ $labels.name }} holds {{ $value }} CPUs that its guest does not use"
+          description: "Restart the instance, or revert the profile change."
+      - alert: LXDCapabilityMoveIncomplete
+        expr: lxd_capability_move_incomplete > 0
+        annotations:
+          summary: "The guest of {{ $labels.project }}/{{ $labels.name }} runs on a member that the instance does not show as its location"
+      - alert: LXDCapabilityPlacementFailures
+        expr: increase(lxd_placement_capability_failures_total[1h]) > 0
+        annotations:
+          summary: "Placements failed for lack of {{ $labels.resource_type }} capacity"
+      - alert: LXDCPUPoolFragmented
+        expr: lxd_cpu_split_instances{reason=~"fragmentation|balance"} > 0
+        for: 1h
+        annotations:
+          summary: "{{ $value }} {{ $labels.pool }} instances do not keep cache locality at level {{ $labels.level }}"
+          description: "The free CPUs of the pool are in small parts. Move instances to a different member, or restart them."
+```
+
+The `for` time of the first rule is longer than the 31 minutes of the retries.
+Thus, the alert fires only for a fault that the retries do not correct.
+
 ## Show the inventory
 
     lxc cluster capability list

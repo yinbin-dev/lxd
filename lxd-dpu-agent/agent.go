@@ -278,7 +278,7 @@ func generateKeyPair() (certPEM []byte, keyPEM []byte, err error) {
 	return certPEM, keyPEM, nil
 }
 
-// validateListenAddress ensures the agent binds a concrete OAM IP and port.
+// validateListenAddress ensures the agent binds a concrete IP and port.
 func validateListenAddress(address string) error {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -341,7 +341,7 @@ func listenSubnet(listenAddress string) (*net.IPNet, error) {
 
 // tokenAddressesInSubnet returns the token addresses in the subnet of the
 // agent's listen address. The join dials only those addresses so that it stays
-// on the OAM network, and fails when the token has none instead of falling
+// on the agent's network, and fails when the token has none instead of falling
 // back to addresses outside the subnet.
 func tokenAddressesInSubnet(tokenAddresses []string, listenAddress string) ([]string, error) {
 	subnet, err := listenSubnet(listenAddress)
@@ -685,7 +685,7 @@ func join(stateDir string, listenAddress string, tokenString string, force bool)
 	}
 
 	// Dial only token addresses in the subnet of the listen address, so the
-	// join stays on the OAM network.
+	// join stays on the agent's network.
 	addresses, err := tokenAddressesInSubnet(token.Addresses, listenAddress)
 	if err != nil {
 		return err

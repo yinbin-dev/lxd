@@ -10,7 +10,7 @@ title: LXD DPU agent
 description: |-
  The LXD DPU agent runs on a DPU in DPU mode.
 
- It serves LXD over the DPU's OAM interface and manages the DPU's
+ It serves LXD on a single address of the DPU and manages the DPU's
  scalable functions for the instances of its host.
 
 contact: lxd@lists.canonical.com

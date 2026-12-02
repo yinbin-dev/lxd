@@ -158,6 +158,12 @@ func (c *Config) PlacementNICReserve() int64 {
 	return c.m.GetInt64("instances.placement.nic.acceleration.reserve")
 }
 
+// PlacementClaimExpiry returns instances.placement.claim.expiry: the time for which a stopped instance keeps its
+// capability claim, in the format of snapshots.expiry. The value 0 turns the hold off.
+func (c *Config) PlacementClaimExpiry() string {
+	return c.m.GetString("instances.placement.claim.expiry")
+}
+
 // MaxStandBy returns the maximum number of standby members in a cluster that
 // will be assigned the stand-by role.
 func (c *Config) MaxStandBy() int64 {
@@ -726,6 +732,18 @@ var ConfigSchema = config.Schema{
 		//  shortdesc: Accelerated NIC VFs kept for required devices
 		"instances.placement.nic.acceleration.reserve": {Type: config.Int64, Default: "50", Validator: capabilityReserveValidator},
 
+		// lxdmeta:generate(entities=server; group=miscellaneous; key=instances.placement.claim.expiry)
+		// The time for which a stopped instance keeps its capability claim on its member. A start in that time uses the
+		// held units. After that time, the member releases the claim, and the next start claims again on the same
+		// member. Specify an expression like `30M`, `24H` or `7d`. The value `0` releases the claim when the instance
+		// stops. Requires the `capability_placement` feature preview.
+		// ---
+		//  type: string
+		//  scope: global
+		//  defaultdesc: `24H`
+		//  shortdesc: Time for which a stopped instance keeps its claim
+		"instances.placement.claim.expiry": {Type: config.String, Default: "24H", Validator: claimExpiryValidator},
+
 		// lxdmeta:generate(entities=server; group=miscellaneous; key=user.*)
 		//
 		// ---
@@ -1063,6 +1081,25 @@ func maxStandByValidator(value string) error {
 	}
 
 	return nil
+}
+
+// claimExpiryValidator accepts 0 or an expiry expression while the capability_placement preview is on, and only the
+// default while it is off.
+func claimExpiryValidator(value string) error {
+	if !features.IsEnabled(features.CapabilityPlacement) {
+		if value == "" || value == "24H" {
+			return nil
+		}
+
+		return errors.New("Requires the capability_placement feature preview")
+	}
+
+	if value == "" || value == "0" {
+		return nil
+	}
+
+	_, err := shared.GetExpiry(time.Time{}, value)
+	return err
 }
 
 // capabilityReserveValidator accepts a whole percentage from 0 to 100 while the capability_placement preview is on,

@@ -101,6 +101,7 @@ func (m *MetricSet) String() string {
 		DevicesWithoutNUMANode,
 		CPUTopologyUnknown,
 		CapabilityApplyFailedCPUs,
+		CapabilityMoveIncomplete,
 		CapabilityUnitsAvailable,
 		CapabilityUnitsTotal,
 		CPUSharedAllocated,

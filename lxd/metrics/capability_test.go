@@ -45,3 +45,9 @@ func TestCapabilityApplyFailedCPUsIsGauge(t *testing.T) {
 	m.AddSamples(CapabilityApplyFailedCPUs, Sample{Labels: map[string]string{"project": "default", "name": "v1", "type": "virtual-machine"}, Value: 4})
 	assert.Contains(t, m.String(), "# TYPE lxd_capability_apply_failed_cpus gauge")
 }
+
+func TestCapabilityMoveIncompleteIsGauge(t *testing.T) {
+	m := NewMetricSet(nil)
+	m.AddSamples(CapabilityMoveIncomplete, Sample{Labels: map[string]string{"project": "default", "name": "v1", "type": "virtual-machine"}, Value: 1})
+	assert.Contains(t, m.String(), "# TYPE lxd_capability_move_incomplete gauge")
+}

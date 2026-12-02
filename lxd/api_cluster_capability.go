@@ -10,6 +10,8 @@ import (
 	"github.com/canonical/lxd/lxd/auth"
 	"github.com/canonical/lxd/lxd/db"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
+	"github.com/canonical/lxd/lxd/db/warningtype"
+	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/metrics"
 	"github.com/canonical/lxd/lxd/response"
 	"github.com/canonical/lxd/shared/api"
@@ -185,4 +187,47 @@ func capabilityMetrics(ctx context.Context, tx *db.ClusterTx) (*metrics.MetricSe
 	}
 
 	return out, nil
+}
+
+// moveIncompleteSamples returns a sample with the value 1 for each instance with an unresolved InstanceMoveIncomplete
+// on this member, with the project, the name, and the type of the instance as labels.
+func moveIncompleteSamples(ctx context.Context, tx *db.ClusterTx) ([]metrics.Sample, error) {
+	localName, err := tx.GetLocalNodeName(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	typeCode := warningtype.InstanceMoveIncomplete
+	warnings, err := dbCluster.GetWarnings(ctx, tx.Tx(), dbCluster.WarningFilter{
+		Node:     &localName,
+		TypeCode: &typeCode,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	samples := []metrics.Sample{}
+	for _, warning := range warnings {
+		if warning.Status == warningtype.StatusResolved {
+			continue
+		}
+
+		var name string
+		var instanceType instancetype.Type
+		err := tx.Tx().QueryRowContext(ctx, "SELECT name, type FROM instances WHERE id = ?", warning.EntityID).Scan(&name, &instanceType)
+		if err != nil {
+			return nil, err
+		}
+
+		samples = append(samples, metrics.Sample{
+			Labels: map[string]string{
+				"project": warning.Project,
+				"name":    name,
+				"type":    instanceType.String(),
+			},
+			Value: 1,
+		})
+	}
+
+	return samples, nil
 }

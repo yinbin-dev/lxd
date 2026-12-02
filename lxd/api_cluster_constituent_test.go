@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -222,6 +223,23 @@ func TestConstituentJoinValidation(t *testing.T) {
 	require.Len(t, results, 1)
 	require.Equal(t, record, results[0].Constituent)
 	require.True(t, results[0].State.Trusted)
+}
+
+func TestConstituentTokenCarriesTheClusterAddress(t *testing.T) {
+	f := newConstituentFixture(t)
+
+	// Move the HTTPS listener off the cluster address.
+	port, err := allocatePort()
+	require.NoError(t, err)
+	server, etag, err := f.admin.GetServer()
+	require.NoError(t, err)
+	clusterAddress, ok := server.Config["cluster.https_address"].(string)
+	require.True(t, ok)
+	put := server.Writable()
+	put.Config["core.https_address"] = fmt.Sprintf("127.0.0.1:%d", port)
+	require.NoError(t, f.admin.UpdateServer(put, etag))
+
+	require.Equal(t, []string{clusterAddress}, f.token(t, "dpu-0").Addresses)
 }
 
 func TestConstituentTokenExpiryUTC(t *testing.T) {

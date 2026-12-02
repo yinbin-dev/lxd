@@ -877,7 +877,9 @@ func createIdentityTLSTrusted(ctx context.Context, s *state.State, peerCertifica
 func createCertificateAddToken(s *state.State, clientName string, identityType string) (*api.CertificateAddToken, error) {
 	var addresses []string
 	var err error
-	if identityType == api.IdentityTypeCertificateClusterLink {
+	// Cluster links and constituents join the member over its cluster address, which a
+	// wildcard HTTPS listener would bury among every address on the host.
+	if identityType == api.IdentityTypeCertificateClusterLink || identityType == api.IdentityTypeCertificateConstituent {
 		addresses, err = advertisedListenAddresses(s.ServerClustered, s.LocalConfig.HTTPSAddress(), s.LocalConfig.ClusterAddress())
 	} else {
 		localHTTPSAddress := s.LocalConfig.HTTPSAddress()

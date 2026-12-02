@@ -515,7 +515,7 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 				return instance.WarningsOf(inst).EnsureApplyFailed(ctx, tx, placement.CPUsOf(claim)-liveCPUs, "The guest does not use the CPUs of its config")
 			}
 
-			return reconcileRunningLocalInstance(ctx, tx, inst, requirement)
+			return reconcileRunningLocalInstance(ctx, tx, inst)
 		})
 		if err == nil {
 			continue
@@ -528,36 +528,20 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 	}
 }
 
-// reconcileRunningLocalInstance makes the claims of the running instance inst on this member agree with requirement in
+// reconcileRunningLocalInstance makes the claims of the running instance inst on this member agree with its config in
 // tx, records the changes to its volatile.<name>.unmet keys, and clears its capability warnings.
-func reconcileRunningLocalInstance(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, requirement *placement.CapabilityRequirement) error {
-	member, err := tx.GetNodeByID(ctx, tx.GetNodeID())
+func reconcileRunningLocalInstance(ctx context.Context, tx *db.ClusterTx, inst instance.Instance) error {
+	_, err := instance.ClaimsOf(tx, tx.GetNodeID(), int64(inst.ID())).Reconcile(ctx, instance.ClaimSubject{
+		Type:            inst.Type(),
+		ExpandedConfig:  inst.ExpandedConfig(),
+		ExpandedDevices: inst.ExpandedDevices(),
+		LocalConfig:     inst.LocalConfig(),
+	}, placement.IntentRunningUpdate)
 	if err != nil {
 		return err
 	}
 
-	changes, err := placement.ReconcileClaims(ctx, tx, placement.ReconcileTarget{
-		Member:      member,
-		InstanceID:  int64(inst.ID()),
-		Type:        inst.Type(),
-		Requirement: requirement,
-		LocalConfig: inst.LocalConfig(),
-		Intent:      placement.IntentRunningUpdate,
-	})
-	if err != nil {
-		return err
-	}
-
-	err = instance.WarningsOf(inst).Clear(ctx, tx)
-	if err != nil {
-		return err
-	}
-
-	if len(changes) == 0 {
-		return nil
-	}
-
-	return tx.UpdateInstanceConfig(inst.ID(), changes)
+	return instance.WarningsOf(inst).Clear(ctx, tx)
 }
 
 // liveCPUCounter is an instance driver whose running guest holds its own CPU count. A VM is one. The balancer gives a

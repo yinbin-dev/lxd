@@ -175,7 +175,7 @@ func retryCapabilityApplyInstance(ctx context.Context, s *state.State, inst inst
 	err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
 		if applyErr == nil {
 			reconciled = true
-			return reconcileRunningLocalInstance(ctx, tx, inst, requirement)
+			return reconcileRunningLocalInstance(ctx, tx, inst)
 		}
 
 		// Without the CPU count of the guest, the gauge keeps its value, and the attempt counts.

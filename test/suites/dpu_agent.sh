@@ -191,9 +191,9 @@ test_dpu_add() {
   addr0="127.0.0.1:$(local_tcp_port)"
   addr1="127.0.0.1:$(local_tcp_port)"
 
-  sub_test "CLI add prints a single-use token carrying the host address and DPU name"
+  sub_test "CLI add prints a single-use token carrying the member's cluster address and DPU name"
   token0="$(lxc cluster constituent add --quiet dpu0)"
-  echo "${token0}" | base64 -d | jq --exit-status --arg name dpu0 '.client_name == $name and .type == "Constituent certificate" and (.addresses | length > 0) and (.secret != "") and (.expires_at != null)'
+  echo "${token0}" | base64 -d | jq --exit-status --arg name dpu0 --arg address "$(lxc config get cluster.https_address)" '.client_name == $name and .type == "Constituent certificate" and .addresses == [$address] and (.secret != "") and (.expires_at != null)'
 
   sub_test "REST add returns another token for the same member"
   token1="$(dpu_join_token dpu1)"

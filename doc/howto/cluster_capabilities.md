@@ -102,11 +102,23 @@ Among the remaining members of the best tier of the placement group, placement p
 
 ## Start and stop an instance
 
-An instance holds its units only while it runs.
-A start claims the units on the member of the instance, and a stop releases them.
-A reboot of the instance and `lxc restart` keep the units.
+`lxc launch` and `lxc init` claim the units on the member that placement selects.
+`lxc copy`, `lxc import`, `lxd recover`, and a migration of a stopped instance from a different server claim no units.
+The first start of such an instance claims the units on its member.
+A start claims the units on the member of the instance, and a reboot of the instance and `lxc restart` keep the units.
 When the member cannot supply a required unit, the start fails.
 Free units on the member, or move the instance to a member with free units.
+LXD never starts an instance on a different member.
+
+A stopped instance keeps its units for the time that `instances.placement.claim.expiry` sets.
+The default is `24H`.
+A start in that time uses the units that the instance holds.
+After that time, the member releases the units, and the next start claims units again on the same member.
+To release the units of stopped instances when they stop, set the key to `0`:
+
+    lxc config set instances.placement.claim.expiry=0
+
+The `lxd_placement_claim_holds` metric shows the stopped instances of a member that hold units.
 
 During a host shutdown and the autostart that follows, the member gets no new instances.
 Thus, the instances that start again get their units back.
@@ -118,14 +130,14 @@ A change to the devices or the limits of a running instance claims and releases 
 When the member cannot supply a required unit, LXD rejects the change.
 You cannot add a GPU or an accelerated NIC to a running instance, and a running virtual machine cannot move to a different CPU pool.
 Stop the instance first.
-A change to a stopped instance takes effect at its next start.
+A change to a stopped instance releases the units that the new configuration drops, and the next start claims the units that it adds.
 
 ## Change a profile
 
 A profile change claims, in one step, the units that it adds to each running instance that uses the profile, on all members.
 When one running instance cannot get its units, or cannot apply the change while it runs, LXD rejects the full change.
 The error names that instance.
-A stopped instance gets the change at its next start.
+A stopped instance releases the units that the change drops, and gets the units that the change adds at its next start.
 
 The live change of the CPUs of a running instance can still fail after LXD saves the profile, for example when QEMU cannot add the CPUs.
 The instance then holds CPUs that its guest does not use.
@@ -137,6 +149,7 @@ To correct the instance yourself, restart it or revert the profile change.
 
 A move of a running instance claims the units on the target member before the instance moves, with the configuration that the instance has after the move.
 When the move fails, the target member releases the units within one minute.
+A move of a stopped instance that holds its units also claims on the target member, and the instance keeps its units for the remaining time.
 
 If a live migration stops after the guest started on the target member, the guest can run on a member that the instance does not show as its location.
 LXD then keeps the units of the guest, and records the warning `The guest of the instance runs on a member that its instance row does not name`.

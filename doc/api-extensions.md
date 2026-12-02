@@ -3990,7 +3990,7 @@ Adds capability-based placement. Placement reads the capability that an instance
 Adds these configuration keys:
 
 * `resources.cpu.exclude`, `resources.cpu.dedicated`, `resources.cpu.shared`, `resources.cpu.dedicated.reserve`, and `resources.cpu.shared.overcommit` cluster member configuration keys.
-* `instances.placement.gpu.reserve` and `instances.placement.nic.acceleration.reserve` server configuration keys.
+* `instances.placement.gpu.reserve`, `instances.placement.nic.acceleration.reserve`, and `instances.placement.claim.expiry` server configuration keys.
 * A `required` device configuration key on `gpu` devices and on `nic` devices with `acceleration`.
 
 Adds `GET /1.0/cluster/capabilities`, which returns the GPU, accelerated NIC, and shared CPU inventory of each cluster member with its use, and the CPUs of each member with their pool.

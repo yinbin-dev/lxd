@@ -250,8 +250,12 @@ See {ref}`cluster-capabilities`.
   - CPUs that a running instance holds in its claim, and that its guest does not use, after a live CPU change failed
 * - `lxd_capability_move_incomplete`
   - 1 for a guest that runs on the member while its instance row names a different member
+* - `lxd_placement_claim_holds`
+  - Stopped instances of the member that hold their units
 * - `lxd_placement_capability_failures_total`
   - Placements and starts that failed because no member had the capacity
+* - `lxd_placement_claim_hold_expired_total`
+  - Claim holds of stopped instances that expired, so that the member released their units
 * - `lxd_placement_preference_unmet_total`
   - Placements and starts that were successful without a unit that the instance only preferred
 * - `lxd_placement_capability_unpinned_total`

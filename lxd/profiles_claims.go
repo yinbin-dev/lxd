@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -130,41 +129,18 @@ func claimProfileChangeInstance(ctx context.Context, tx *db.ClusterTx, globalCon
 		}
 	}
 
-	requirement, err := placement.DeriveCapabilityRequirement(inst.Type, newConfig, newDevices)
-	if err != nil {
-		return err
-	}
-
 	member, err := profileInstanceMember(ctx, tx, inst)
 	if err != nil {
 		return err
 	}
 
-	changes, err := placement.ReconcileClaims(ctx, tx, placement.ReconcileTarget{
-		Member:      member,
-		InstanceID:  int64(inst.ID),
-		Type:        inst.Type,
-		Requirement: requirement,
-		LocalConfig: inst.Config,
-		Intent:      placement.IntentProfileChange,
-	})
-	if errors.Is(err, placement.ErrNoEligibleCandidate) {
-		return api.StatusErrorf(http.StatusConflict, "%v", err)
-	}
-
-	if errors.Is(err, placement.ErrRunningVMPoolChange) || errors.Is(err, placement.ErrCPUsOnNewNUMANode) {
-		return api.StatusErrorf(http.StatusBadRequest, "%v", err)
-	}
-
-	if err != nil {
-		return err
-	}
-
-	if len(changes) == 0 {
-		return nil
-	}
-
-	return tx.UpdateInstanceConfig(inst.ID, changes)
+	_, err = instance.ClaimsOn(tx, member, int64(inst.ID)).Reconcile(ctx, instance.ClaimSubject{
+		Type:            inst.Type,
+		ExpandedConfig:  newConfig,
+		ExpandedDevices: newDevices,
+		LocalConfig:     inst.Config,
+	}, placement.IntentProfileChange)
+	return err
 }
 
 // cpuKeys are the instance config keys that set the CPU claim of an instance.

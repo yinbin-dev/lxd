@@ -459,10 +459,10 @@ func changePlacementHold(ctx context.Context, s *state.State, hold bool) error {
 
 // reconcileLocalInstanceClaims makes the claims of the instances of this member agree with their run state, at daemon
 // startup. A running instance gets the claims of its config. An instance that LXD starts again keeps its claims until
-// its start, and each other instance releases them. It also releases the claims that an instance holds on other
-// members, which a move that did not finish leaves. When the member cannot supply a required unit to a running
-// instance, LXD records a warning for the instance and keeps it. A running guest whose CPUs do not agree with its
-// config keeps its claims, which can hold the CPUs that the guest uses, and gets InstanceCapabilityApplyFailed.
+// its start, and each other instance releases its claims on this member. The claims of an instance on other members
+// stay for those members, which can examine their own guests. When the member cannot supply a required unit to a
+// running instance, LXD records a warning for the instance and keeps it. A running guest whose CPUs do not agree with
+// its config keeps its claims, which can hold the CPUs that the guest uses, and gets InstanceCapabilityApplyFailed.
 func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances []instance.Instance) {
 	evacuated := s.DB.Cluster.LocalNodeIsEvacuated()
 
@@ -494,11 +494,6 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 		}
 
 		err := s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
-			err := dbCluster.ReleaseInstanceClaimsOffNode(ctx, tx.Tx(), int64(inst.ID()), tx.GetNodeID())
-			if err != nil {
-				return err
-			}
-
 			if !running {
 				err := instance.WarningsOf(inst).ClearApplyFailed(ctx, tx)
 				if err != nil {
@@ -509,7 +504,7 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 					return nil
 				}
 
-				return dbCluster.ReleaseInstanceClaims(ctx, tx.Tx(), int64(inst.ID()))
+				return dbCluster.ReleaseInstanceClaimsOnNode(ctx, tx.Tx(), int64(inst.ID()), tx.GetNodeID())
 			}
 
 			if !cpusAgree {

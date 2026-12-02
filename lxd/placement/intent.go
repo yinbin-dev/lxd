@@ -32,23 +32,51 @@ type intentPolicy struct {
 	// keepsHeld is true when the claim keeps each unit that it holds. The guest can use a dropped unit until it
 	// applies the new config.
 	keepsHeld bool
+
+	// decidesAgain is true when each preferred device gets a new try. The volatile.<name>.unmet keys of an earlier
+	// run do not count.
+	decidesAgain bool
+
+	// writesUnmet is true when the changes to the volatile.<name>.unmet keys go to the instance row.
+	writesUnmet bool
 }
 
 // intentPolicies is the policy of each Intent.
 var intentPolicies = map[Intent]intentPolicy{
-	IntentStart:  {},
-	IntentCreate: {},
-	IntentMove:   {},
+	IntentStart: {
+		decidesAgain: true,
+		writesUnmet:  true,
+	},
+	IntentCreate: {
+		decidesAgain: true,
+		writesUnmet:  true,
+	},
+	IntentMove: {
+		decidesAgain: true,
+	},
 	IntentRunningUpdate: {
-		running: true,
+		running:     true,
+		writesUnmet: true,
 	},
 	IntentProfileChange: {
-		running:   true,
-		keepsHeld: true,
+		running:     true,
+		keepsHeld:   true,
+		writesUnmet: true,
 	},
 }
 
 // policy returns the policy of the intent.
 func (i Intent) policy() intentPolicy {
 	return intentPolicies[i]
+}
+
+// DecidesAgain reports whether each preferred device gets a new try, so that the volatile.<name>.unmet keys of an
+// earlier run do not count.
+func (i Intent) DecidesAgain() bool {
+	return i.policy().decidesAgain
+}
+
+// WritesUnmet reports whether the changes to the volatile.<name>.unmet keys go to the instance row.
+func (i Intent) WritesUnmet() bool {
+	return i.policy().writesUnmet
 }

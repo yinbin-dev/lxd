@@ -15,24 +15,37 @@ func TestIntentPolicies(t *testing.T) {
 	}{
 		{
 			intent: IntentStart,
+			policy: intentPolicy{
+				decidesAgain: true,
+				writesUnmet:  true,
+			},
 		},
 		{
 			intent: IntentCreate,
+			policy: intentPolicy{
+				decidesAgain: true,
+				writesUnmet:  true,
+			},
 		},
 		{
 			intent: IntentMove,
+			policy: intentPolicy{
+				decidesAgain: true,
+			},
 		},
 		{
 			intent: IntentRunningUpdate,
 			policy: intentPolicy{
-				running: true,
+				running:     true,
+				writesUnmet: true,
 			},
 		},
 		{
 			intent: IntentProfileChange,
 			policy: intentPolicy{
-				running:   true,
-				keepsHeld: true,
+				running:     true,
+				keepsHeld:   true,
+				writesUnmet: true,
 			},
 		},
 	}
@@ -40,6 +53,8 @@ func TestIntentPolicies(t *testing.T) {
 	assert.Len(t, intentPolicies, len(tests))
 	for _, test := range tests {
 		assert.Equal(t, test.policy, test.intent.policy(), "intent %d", test.intent)
+		assert.Equal(t, test.policy.decidesAgain, test.intent.DecidesAgain(), "intent %d", test.intent)
+		assert.Equal(t, test.policy.writesUnmet, test.intent.WritesUnmet(), "intent %d", test.intent)
 	}
 
 	vm := ReconcileTarget{

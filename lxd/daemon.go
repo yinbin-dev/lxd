@@ -2115,7 +2115,7 @@ func (d *Daemon) init() (err error) {
 			logger.Warn("Failed holding new placements during the autostart", logger.Ctx{"err": err})
 		}
 
-		reconcileLocalInstanceClaims(d.shutdownCtx, d.State(), instances)
+		runClaimSweeps(d.shutdownCtx, d.State(), startupClaimSweeps(instances))
 	}
 
 	// Restore instances

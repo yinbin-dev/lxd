@@ -38,10 +38,14 @@ var minutelyClaimSweeps = []claimSweep{
 		Label: "capability apply retry",
 		Run:   retryCapabilityApply,
 	},
+	{
+		Label: "foreign move claims",
+		Run:   releaseForeignMoveClaims,
+	},
 }
 
 // retryCapabilityApplyTask returns the task that applies again, one time each minute, the CPUs of the running guests
-// with InstanceCapabilityApplyFailed on this member.
+// with InstanceCapabilityApplyFailed on this member, and releases the claims that moves left on this member.
 func retryCapabilityApplyTask(stateFunc func() *state.State) (task.Func, task.Schedule) {
 	f := func(ctx context.Context) {
 		runClaimSweeps(ctx, stateFunc(), minutelyClaimSweeps)

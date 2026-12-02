@@ -665,3 +665,21 @@ func releaseForeignMoveClaim(ctx context.Context, s *state.State, instanceID int
 		return warnings.ResolveMoveIncomplete(ctx, tx)
 	})
 }
+
+// startupClaimSweeps are the jobs that make the claims of this member agree with instances, the instances of this
+// member, at daemon startup.
+func startupClaimSweeps(instances []instance.Instance) []claimSweep {
+	return []claimSweep{
+		{
+			Label: "local instance claims",
+			Run: func(ctx context.Context, s *state.State, _ time.Time) error {
+				reconcileLocalInstanceClaims(ctx, s, instances)
+				return nil
+			},
+		},
+		{
+			Label: "foreign move claims",
+			Run:   releaseForeignMoveClaims,
+		},
+	}
+}

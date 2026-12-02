@@ -141,6 +141,20 @@ var updates = map[int]schema.Update{
 	94: updateFromV93,
 	95: updateFromV94,
 	96: updateFromV95,
+	97: updateFromV96,
+}
+
+// updateFromV96 adds the instance_claim_holds table. A row records the start of the hold of the claim of a stopped
+// instance.
+func updateFromV96(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+CREATE TABLE instance_claim_holds (
+	instance_id INTEGER PRIMARY KEY NOT NULL,
+	held_since DATETIME NOT NULL,
+	FOREIGN KEY (instance_id) REFERENCES instances (id) ON DELETE CASCADE
+);
+`)
+	return err
 }
 
 // updateFromV95 adds the placement_hold column to nodes. A member with a hold gets no new instance from placement while

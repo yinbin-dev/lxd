@@ -1483,3 +1483,29 @@ func TestUpdateFromV95(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), "UPDATE nodes SET placement_hold = 1 WHERE id = 1")
 	require.NoError(t, err)
 }
+
+func TestUpdateFromV96(t *testing.T) {
+	schema := Schema()
+	db, err := schema.ExerciseUpdate(97, func(db *sql.DB) {
+		_, err := db.Exec(`INSERT INTO nodes (id, name, description, address, schema, api_extensions, arch) VALUES (1, 'n1', '', '10.0.0.1', 1, 1, 2)`)
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO instances (id, node_id, name, architecture, type, project_id, description) VALUES (1, 1, 'c1', 2, 0, 1, '')`)
+		require.NoError(t, err)
+	})
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, err = db.ExecContext(t.Context(), "INSERT INTO instance_claim_holds (instance_id, held_since) VALUES (1, ?)", time.Unix(1000, 0).UTC())
+	require.NoError(t, err)
+
+	// The hold goes with the instance row.
+	_, err = db.ExecContext(t.Context(), "PRAGMA foreign_keys = ON")
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), "DELETE FROM instances WHERE id = 1")
+	require.NoError(t, err)
+
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM instance_claim_holds").Scan(&count))
+	assert.Equal(t, 0, count)
+}

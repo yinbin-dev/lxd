@@ -219,6 +219,11 @@ CREATE TABLE "images_source" (
 	FOREIGN KEY (image_id) REFERENCES "images" (id) ON DELETE CASCADE,
 	FOREIGN KEY (image_registry_id) REFERENCES "image_registries" (id) ON DELETE CASCADE
 );
+CREATE TABLE instance_claim_holds (
+	instance_id INTEGER PRIMARY KEY NOT NULL,
+	held_since DATETIME NOT NULL,
+	FOREIGN KEY (instance_id) REFERENCES instances (id) ON DELETE CASCADE
+);
 CREATE TABLE instance_resource_usage (
 	id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
 	node_resource_inventory_id INTEGER NOT NULL,
@@ -931,5 +936,5 @@ CREATE TABLE "warnings" (
 );
 CREATE UNIQUE INDEX warnings_unique_node_id_project_id_entity_type_code_entity_id_type_code ON warnings(IFNULL(node_id, -1), IFNULL(project_id, -1), entity_type_code, entity_id, type_code);
 
-INSERT INTO schema (version, updated_at) VALUES (96, strftime("%s"))
+INSERT INTO schema (version, updated_at) VALUES (97, strftime("%s"))
 `

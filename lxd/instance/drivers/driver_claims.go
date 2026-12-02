@@ -150,7 +150,7 @@ func (c localCapabilityClaims) claimAtStart(ctx context.Context) (revert.Hook, e
 		}
 
 		// The start applies the CPUs of the config to the guest.
-		err = c.d.capabilityWarnings().ClearApplyFailed(ctx, tx)
+		err = c.d.capabilityWarnings().Clear(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -187,7 +187,7 @@ func (c localCapabilityClaims) release() {
 			return err
 		}
 
-		return c.d.capabilityWarnings().ClearApplyFailed(ctx, tx)
+		return c.d.capabilityWarnings().Clear(ctx, tx)
 	})
 	if err != nil {
 		c.d.logger.Warn("Failed releasing the capability claim", logger.Ctx{"err": err})
@@ -196,14 +196,14 @@ func (c localCapabilityClaims) release() {
 
 // reconcileRunning makes the capability claims of a running instance agree with its expanded config, in tx, and
 // applies the changes to the volatile.<name>.unmet keys to the local config. The live change of the guest is complete
-// at this point, so it also deletes InstanceCapabilityApplyFailed of the instance.
+// at this point, so it also clears the capability warnings of the instance.
 func (c localCapabilityClaims) reconcileRunning(ctx context.Context, tx *db.ClusterTx) error {
 	changes, err := c.reconcile(ctx, tx, true)
 	if err != nil {
 		return err
 	}
 
-	err = c.d.capabilityWarnings().ClearApplyFailed(ctx, tx)
+	err = c.d.capabilityWarnings().Clear(ctx, tx)
 	if err != nil {
 		return err
 	}

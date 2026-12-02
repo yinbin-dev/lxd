@@ -535,7 +535,7 @@ func reconcileLocalInstanceClaims(ctx context.Context, s *state.State, instances
 }
 
 // reconcileRunningLocalInstance makes the claims of the running instance inst on this member agree with requirement in
-// tx, records the changes to its volatile.<name>.unmet keys, and deletes its InstanceCapabilityApplyFailed.
+// tx, records the changes to its volatile.<name>.unmet keys, and clears its capability warnings.
 func reconcileRunningLocalInstance(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, requirement *placement.CapabilityRequirement) error {
 	member, err := tx.GetNodeByID(ctx, tx.GetNodeID())
 	if err != nil {
@@ -554,7 +554,7 @@ func reconcileRunningLocalInstance(ctx context.Context, tx *db.ClusterTx, inst i
 		return err
 	}
 
-	err = instance.WarningsOf(inst).ClearApplyFailed(ctx, tx)
+	err = instance.WarningsOf(inst).Clear(ctx, tx)
 	if err != nil {
 		return err
 	}

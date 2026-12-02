@@ -78,6 +78,9 @@ type reconciler struct {
 
 	// keepCPUs is true when the CPU claim stays.
 	keepCPUs bool
+
+	// planCPUs is true when the deficit includes the CPU requirement.
+	planCPUs bool
 }
 
 // ReconcileClaims makes the claims of the instance on its member agree with the requirement of its config. It keeps
@@ -174,15 +177,16 @@ func newReconciler(ctx context.Context, tx *db.ClusterTx, target ReconcileTarget
 }
 
 // matchDevices keeps the unit of each device that the unit still serves, and puts each other device in the deficit or
-// in the release list. It also removes the volatile.<name>.unmet keys of the devices that the config drops.
+// in the release list. A preferred GPU that keeps its unit goes in the two lists when its group gets a new plan. It also
+// removes the volatile.<name>.unmet keys of the devices that the config drops.
 func (r *reconciler) matchDevices() {
 	wanted := map[string]bool{}
+	regroup := r.regroupsGPUs()
 	for _, device := range r.want.Devices {
 		wanted[device.Device] = true
-		unit, held := r.have.Devices[device.Device]
-		row, known := r.units[unit.InventoryID]
+		_, held := r.have.Devices[device.Device]
 		switch {
-		case held && known && device.Matches(row):
+		case r.heldUnitServes(device) && (!regroup || !isPreferredGPU(device)):
 			if r.target.LocalConfig["volatile."+device.Device+".unmet"] != "" {
 				r.unmet["volatile."+device.Device+".unmet"] = ""
 			}
@@ -213,6 +217,35 @@ func (r *reconciler) matchDevices() {
 	}
 }
 
+// heldUnitServes reports whether the instance holds a unit for device that still serves it.
+func (r *reconciler) heldUnitServes(device models.DeviceRequirement) bool {
+	unit, held := r.have.Devices[device.Device]
+	row, known := r.units[unit.InventoryID]
+	return held && known && device.Matches(row)
+}
+
+// regroupsGPUs reports whether the plan decides again for all preferred GPUs, with the units that they hold. The
+// preferred GPUs get a unit together or none at all. Thus, when one of them needs a unit, and the claim can release
+// the units of the others, the plan gets them all.
+func (r *reconciler) regroupsGPUs() bool {
+	if r.policy.running || r.policy.skipsAdded {
+		return false
+	}
+
+	for _, device := range r.want.Devices {
+		if isPreferredGPU(device) && !r.heldUnitServes(device) && r.target.LocalConfig["volatile."+device.Device+".unmet"] == "" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isPreferredGPU reports whether device is a preferred gpu device.
+func isPreferredGPU(device models.DeviceRequirement) bool {
+	return !device.Required && device.Family() == models.FamilyGPU
+}
+
 // matchCPUs keeps the CPU claim when its pool, its count, and its nodes still agree with the requirement. Otherwise,
 // it puts the CPU requirement in the deficit, with the held CPUs first.
 func (r *reconciler) matchCPUs() error {
@@ -222,7 +255,18 @@ func (r *reconciler) matchCPUs() error {
 		return err
 	}
 
-	if !r.keepCPUs {
+	r.planCPUs = !r.keepCPUs
+	if r.policy.skipsAdded {
+		r.deficit.Devices = nil
+		if !r.keepCPUs {
+			r.keepCPUs, r.planCPUs, err = stoppedCPUChange(r.have, r.want, r.cpuRows)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	if r.planCPUs {
 		r.deficit.CPUPool = r.want.CPUPool
 		r.deficit.CPUCount = r.want.CPUCount
 		r.deficit.CPUSet = r.want.CPUSet
@@ -260,6 +304,10 @@ func (r *reconciler) planDeficit(ctx context.Context, tx *db.ClusterTx) (*ClaimP
 	}
 
 	plan, err := PlanClaim(ctx, tx, r.target.Member, Request{Capability: &r.deficit})
+	if err != nil && r.policy.noUnitIsFine && errors.Is(err, ErrNoEligibleCandidate) {
+		return nil, nil // The CPU claim stays released, and the next start claims again.
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("Failed claiming the capability of the instance on member %q: %w", r.target.Member.Name, err)
 	}
@@ -306,6 +354,30 @@ func (r *reconciler) write(ctx context.Context, tx *db.ClusterTx, plan *ClaimPla
 	}
 
 	return nil
+}
+
+// stoppedCPUChange returns how the CPU claim in have of a stopped instance follows the CPU requirement in want, which
+// the claim does not agree with. keep is true when the claim holds no CPUs, or when want keeps the pool and the nodes of
+// the claim, and asks for as many CPUs or more: the next start claims the added CPUs. plan is true when want asks for
+// fewer CPUs: a new plan takes them from the held CPUs first. When the two are false, the claim releases its CPUs.
+func stoppedCPUChange(have dbCluster.InstanceClaim, want CapabilityRequirement, cpuRows map[int64]dbCluster.CPURow) (keep bool, plan bool, err error) {
+	held := models.CPUsOf(have)
+	if held == 0 {
+		return true, false, nil
+	}
+
+	if len(want.CPUSet) > 0 || want.CPUPool == "" || want.CPUCount == 0 {
+		return false, false, nil
+	}
+
+	atHeld := want
+	atHeld.CPUCount = held
+	agrees, err := cpuClaimAgrees(have, atHeld, false, cpuRows)
+	if err != nil || !agrees {
+		return false, false, err
+	}
+
+	return want.CPUCount >= held, want.CPUCount < held, nil
 }
 
 // claimDroppedCPUs claims again the CPUs of the held claim that plan does not hold: its dedicated CPUs, and its shared

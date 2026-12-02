@@ -468,3 +468,85 @@ func TestReconcileClaimsDeviceSelector(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestReconcileClaimsStoppedUpdate(t *testing.T) {
+	features.EnableForTest(t, features.CapabilityPlacement)
+
+	gpu := models.DeviceRequirement{Device: "gpu0", ResourceType: dbCluster.ResourceTypeGPUPhysical, MIGGI: -1, MIGCI: -1, Required: true}
+	gpu1 := gpu
+	gpu1.Device = "gpu1"
+
+	tests := []struct {
+		name  string
+		want  CapabilityRequirement
+		check func(t *testing.T, before dbCluster.InstanceClaim, after dbCluster.InstanceClaim)
+	}{
+		{
+			name: "A removed GPU releases its unit, and the CPUs stay",
+			want: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 4},
+			check: func(t *testing.T, before dbCluster.InstanceClaim, after dbCluster.InstanceClaim) {
+				assert.Empty(t, after.Devices)
+				assert.Equal(t, before.DedicatedCPUs, after.DedicatedCPUs)
+			},
+		},
+		{
+			name: "A larger count keeps the held CPUs, and the start adds the difference",
+			want: CapabilityRequirement{Devices: []models.DeviceRequirement{gpu}, CPUPool: CPUPoolDedicated, CPUCount: 6},
+			check: func(t *testing.T, before dbCluster.InstanceClaim, after dbCluster.InstanceClaim) {
+				assert.Equal(t, before.DedicatedCPUs, after.DedicatedCPUs)
+				assert.Contains(t, after.Devices, "gpu0")
+			},
+		},
+		{
+			name: "A smaller count keeps a part of the held CPUs",
+			want: CapabilityRequirement{Devices: []models.DeviceRequirement{gpu}, CPUPool: CPUPoolDedicated, CPUCount: 2},
+			check: func(t *testing.T, before dbCluster.InstanceClaim, after dbCluster.InstanceClaim) {
+				assert.Len(t, after.DedicatedCPUs, 2)
+				assert.Subset(t, before.DedicatedCPUs, after.DedicatedCPUs)
+			},
+		},
+		{
+			name: "A different pool releases the CPUs",
+			want: CapabilityRequirement{Devices: []models.DeviceRequirement{gpu}, CPUPool: CPUPoolShared, CPUCount: 4},
+			check: func(t *testing.T, before dbCluster.InstanceClaim, after dbCluster.InstanceClaim) {
+				assert.Empty(t, after.DedicatedCPUs)
+				assert.Empty(t, after.SharedCPUs)
+				assert.Contains(t, after.Devices, "gpu0")
+			},
+		},
+		{
+			name: "A new device gets no unit",
+			want: CapabilityRequirement{Devices: []models.DeviceRequirement{gpu, gpu1}, CPUPool: CPUPoolDedicated, CPUCount: 4},
+			check: func(t *testing.T, before dbCluster.InstanceClaim, after dbCluster.InstanceClaim) {
+				assert.Equal(t, before, after)
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			testCluster, cleanup := db.NewTestCluster(t)
+			defer cleanup()
+
+			err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+				member := seedClaimMember(t, tx, ctx)
+				claim := func() dbCluster.InstanceClaim {
+					c, err := dbCluster.GetInstanceClaim(ctx, tx.Tx(), member.ID, 1)
+					require.NoError(t, err)
+					return c
+				}
+
+				_, err := ReconcileClaims(ctx, tx, ReconcileTarget{Member: member, InstanceID: 1, Requirement: &CapabilityRequirement{Devices: []models.DeviceRequirement{gpu}, CPUPool: CPUPoolDedicated, CPUCount: 4}})
+				require.NoError(t, err)
+				before := claim()
+
+				want := test.want
+				_, err = ReconcileClaims(ctx, tx, ReconcileTarget{Member: member, InstanceID: 1, Requirement: &want, Intent: IntentStoppedUpdate})
+				require.NoError(t, err)
+				test.check(t, before, claim())
+				return nil
+			})
+			require.NoError(t, err)
+		})
+	}
+}

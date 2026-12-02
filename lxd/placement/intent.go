@@ -21,6 +21,10 @@ const (
 	// and keeps the units that it drops. The guest can use the dropped units until it applies the new config, and a
 	// later IntentRunningUpdate releases them.
 	IntentProfileChange
+
+	// IntentStoppedUpdate is a config change or a profile change of a stopped instance that holds a claim. The claim
+	// releases the units that the change drops, and gets no new unit. The next start claims the added units.
+	IntentStoppedUpdate
 )
 
 // intentPolicy is how one Intent changes the claim of an instance.
@@ -32,6 +36,12 @@ type intentPolicy struct {
 	// keepsHeld is true when the claim keeps each unit that it holds. The guest can use a dropped unit until it
 	// applies the new config.
 	keepsHeld bool
+
+	// skipsAdded is true when the claim gets no unit that the change adds. The next start claims the added units.
+	skipsAdded bool
+
+	// noUnitIsFine is true when a member without a free CPU leaves the CPU claim released.
+	noUnitIsFine bool
 
 	// decidesAgain is true when each preferred device gets a new try. The volatile.<name>.unmet keys of an earlier
 	// run do not count.
@@ -62,6 +72,11 @@ var intentPolicies = map[Intent]intentPolicy{
 		running:     true,
 		keepsHeld:   true,
 		writesUnmet: true,
+	},
+	IntentStoppedUpdate: {
+		skipsAdded:   true,
+		noUnitIsFine: true,
+		writesUnmet:  true,
 	},
 }
 

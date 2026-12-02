@@ -92,6 +92,21 @@ func TestReconcilerMatchDevices(t *testing.T) {
 	assert.True(t, r.agrees())
 }
 
+func TestReconcilerStoppedUpdateWithoutCPUs(t *testing.T) {
+	// A stopped instance that holds only a GPU, and asks for CPUs, keeps its claim as it is.
+	r := &reconciler{
+		policy: IntentStoppedUpdate.policy(),
+		have: dbCluster.InstanceClaim{
+			Devices: map[string]dbCluster.DeviceClaim{"gpu0": {ResourceType: dbCluster.ResourceTypeGPUPhysical, InventoryID: 1}},
+		},
+		want: CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 4},
+	}
+
+	assert.NoError(t, r.matchCPUs())
+	assert.False(t, r.planCPUs)
+	assert.True(t, r.agrees())
+}
+
 // deviceNames returns the names of devices.
 func deviceNames(devices []models.DeviceRequirement) []string {
 	names := make([]string, 0, len(devices))

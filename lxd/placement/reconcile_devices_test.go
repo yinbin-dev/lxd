@@ -75,3 +75,39 @@ func TestReconcileClaimsDeviceNearKeptCPUs(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestReconcileClaimsPreferredGPUGroup(t *testing.T) {
+	features.EnableForTest(t, features.CapabilityPlacement)
+
+	testCluster, cleanup := db.NewTestCluster(t)
+	defer cleanup()
+
+	gpu0 := models.DeviceRequirement{Device: "gpu0", ResourceType: dbCluster.ResourceTypeGPUPhysical, MIGGI: -1, MIGCI: -1}
+	gpu1 := gpu0
+	gpu1.Device = "gpu1"
+
+	err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
+		// The member has one GPU, and the instance holds it for its preferred gpu0. The GPU reserve is 0.
+		require.NoError(t, tx.UpdateClusterConfig(map[string]string{"instances.placement.gpu.reserve": "0"}))
+		member := seedClaimMember(t, tx, ctx)
+		target := ReconcileTarget{Member: member, InstanceID: 1, Requirement: &CapabilityRequirement{Devices: []models.DeviceRequirement{gpu0}}}
+		_, err := ReconcileClaims(ctx, tx, target)
+		require.NoError(t, err)
+
+		claim, err := dbCluster.GetInstanceClaim(ctx, tx.Tx(), member.ID, 1)
+		require.NoError(t, err)
+		require.Contains(t, claim.Devices, "gpu0")
+
+		// A second preferred GPU makes the group of two GPUs, which the member cannot supply. The two get no unit.
+		target.Requirement = &CapabilityRequirement{Devices: []models.DeviceRequirement{gpu0, gpu1}}
+		changes, err := ReconcileClaims(ctx, tx, target)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"volatile.gpu0.unmet": "true", "volatile.gpu1.unmet": "true"}, changes)
+
+		claim, err = dbCluster.GetInstanceClaim(ctx, tx.Tx(), member.ID, 1)
+		require.NoError(t, err)
+		assert.Empty(t, claim.Devices)
+		return nil
+	})
+	require.NoError(t, err)
+}

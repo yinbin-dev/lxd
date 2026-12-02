@@ -48,6 +48,14 @@ func TestIntentPolicies(t *testing.T) {
 				writesUnmet: true,
 			},
 		},
+		{
+			intent: IntentStoppedUpdate,
+			policy: intentPolicy{
+				skipsAdded:   true,
+				noUnitIsFine: true,
+				writesUnmet:  true,
+			},
+		},
 	}
 
 	assert.Len(t, intentPolicies, len(tests))

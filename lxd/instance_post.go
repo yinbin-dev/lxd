@@ -288,21 +288,14 @@ func instancePost(d *Daemon, r *http.Request) response.Response {
 
 			err := s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
 				if features.IsEnabled(features.CapabilityPlacement) {
-					// With capability placement, a move without a target goes through placement, and claims on
-					// the member that placement selects.
+					// With capability placement, a move without a target goes through placement. The move step
+					// claims on the member that placement selects.
 					targetMemberInfo, err = instancePostPlaceMove(ctx, tx, inst, filteredCandidateMembers, *targetProject)
 					return err
 				}
 
 				targetMemberInfo, err = tx.GetNodeWithLeastInstances(ctx, filteredCandidateMembers)
 				return err
-			})
-			if err != nil {
-				return response.SmartError(err)
-			}
-		} else if features.IsEnabled(features.CapabilityPlacement) && targetMemberInfo.Name != inst.Location() {
-			err := s.DB.Cluster.Transaction(r.Context(), func(ctx context.Context, tx *db.ClusterTx) error {
-				return instancePostClaimTarget(ctx, tx, inst, *targetMemberInfo)
 			})
 			if err != nil {
 				return response.SmartError(err)
@@ -1220,6 +1213,21 @@ func migrateInstance(ctx context.Context, s *state.State, inst instance.Instance
 		return err
 	}
 
+	// A running instance claims on the target at the start of the move step, with its config after the move.
+	if features.IsEnabled(features.CapabilityPlacement) && inst.IsRunning() {
+		capability, err := moveTargetRequirement(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices(), s.GlobalConfig.Dump(), targetArgs)
+		if err != nil {
+			return err
+		}
+
+		err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
+			return instancePostClaimTarget(ctx, tx, inst, newMember, capability)
+		})
+		if err != nil {
+			return err
+		}
+	}
+
 	// Retrieve storage pool of the source instance.
 	srcPool, err := storagePools.LoadByInstance(s, inst)
 	if err != nil {
@@ -1361,15 +1369,15 @@ func checkTargetProjectRestrictions(ctx context.Context, s *state.State, inst in
 	return nil
 }
 
-// instancePostPlaceMove selects the target of a move without a target through placement, and writes the claim of
-// the instance on that member.
+// instancePostPlaceMove selects the target of a move without a target through placement, with the current config of
+// the instance. It writes no claim: the move step claims on that member with the config after the move.
 func instancePostPlaceMove(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, candidates []db.NodeInfo, targetProject api.Project) (*db.NodeInfo, error) {
 	capability, err := placement.DeriveCapabilityRequirement(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices())
 	if err != nil {
 		return nil, err
 	}
 
-	target, plan, err := placement.PlaceInstance(ctx, tx, placement.Request{
+	target, _, err := placement.PlaceInstance(ctx, tx, placement.Request{
 		Candidates: candidates,
 		Project:    targetProject,
 		Capability: capability,
@@ -1383,21 +1391,11 @@ func instancePostPlaceMove(ctx context.Context, tx *db.ClusterTx, inst instance.
 		return nil, err
 	}
 
-	err = instancePostWriteMoveClaim(ctx, tx, inst, plan)
-	if err != nil {
-		return nil, err
-	}
-
 	return target, nil
 }
 
-// instancePostClaimTarget writes the claim of the instance on target, a member that the client selected for a move.
-func instancePostClaimTarget(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, target db.NodeInfo) error {
-	capability, err := placement.DeriveCapabilityRequirement(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices())
-	if err != nil {
-		return err
-	}
-
+// instancePostClaimTarget writes the claim of capability for the instance on target, the member of a move.
+func instancePostClaimTarget(ctx context.Context, tx *db.ClusterTx, inst instance.Instance, target db.NodeInfo, capability *placement.CapabilityRequirement) error {
 	plan, err := placement.PlanClaim(ctx, tx, target, placement.Request{Capability: capability})
 	if err != nil {
 		if errors.Is(err, placement.ErrNoEligibleCandidate) {

@@ -2175,8 +2175,7 @@ func evacuateClusterSelectTarget(ctx context.Context, s *state.State, inst insta
 			}
 		}
 
-		var plan *placement.ClaimPlan
-		targetMemberInfo, plan, err = placement.PlaceInstance(ctx, tx, placement.Request{
+		targetMemberInfo, _, err = placement.PlaceInstance(ctx, tx, placement.Request{
 			Candidates:             candidateMembers,
 			PlacementGroup:         apiPlacementGroup,
 			ClusterGroupName:       clusterGroupName,
@@ -2194,8 +2193,8 @@ func evacuateClusterSelectTarget(ctx context.Context, s *state.State, inst insta
 			return err
 		}
 
-		// The instance claims on the target when LXD selects it. UpdateInstanceNode releases the source.
-		return instancePostWriteMoveClaim(ctx, tx, inst, plan)
+		// The move step claims on the target. UpdateInstanceNode releases the source.
+		return nil
 	})
 	if err != nil {
 		return nil, err

@@ -187,6 +187,10 @@ const (
 	PlacementCapabilityUnpinnedTotal
 	// PlacementCPUSpannedNodesTotal represents cPU claims without an accelerator that use more than one NUMA node.
 	PlacementCPUSpannedNodesTotal
+	// PlacementClaimHolds represents the stopped instances of the member that hold their capability claims.
+	PlacementClaimHolds
+	// PlacementClaimHoldExpiredTotal represents the claim holds of stopped instances that expired.
+	PlacementClaimHoldExpiredTotal
 	// WarningsTotal represents the number of active warnings.
 	WarningsTotal
 )
@@ -277,6 +281,8 @@ var MetricNames = map[MetricType]string{
 	PlacementPreferenceUnmetTotal:    "lxd_placement_preference_unmet_total",
 	PlacementCapabilityUnpinnedTotal: "lxd_placement_capability_unpinned_total",
 	PlacementCPUSpannedNodesTotal:    "lxd_placement_cpu_spanned_nodes_total",
+	PlacementClaimHolds:              "lxd_placement_claim_holds",
+	PlacementClaimHoldExpiredTotal:   "lxd_placement_claim_hold_expired_total",
 	WarningsTotal:                    "lxd_warnings_total",
 	Instances:                        "lxd_instances",
 }
@@ -367,6 +373,8 @@ var MetricHeaders = map[MetricType]string{
 	PlacementPreferenceUnmetTotal:    "# HELP lxd_placement_preference_unmet_total Placements that were successful without a unit that the instance only preferred.",
 	PlacementCapabilityUnpinnedTotal: "# HELP lxd_placement_capability_unpinned_total Claimed accelerators whose NUMA node does not hold all CPUs and the memory of the instance.",
 	PlacementCPUSpannedNodesTotal:    "# HELP lxd_placement_cpu_spanned_nodes_total CPU claims without an accelerator that use more than one NUMA node.",
+	PlacementClaimHolds:              "# HELP lxd_placement_claim_holds The stopped instances of the member that hold their capability claims.",
+	PlacementClaimHoldExpiredTotal:   "# HELP lxd_placement_claim_hold_expired_total The claim holds of stopped instances that expired, so that the member released their claims.",
 	WarningsTotal:                    "# HELP lxd_warnings_total The number of active warnings.",
 	Instances:                        "# HELP lxd_instances The number of instances.",
 }

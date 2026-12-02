@@ -108,6 +108,7 @@ func (m *MetricSet) String() string {
 		CPUSharedCapacity,
 		CPUSharedLoad,
 		CPUSplitInstances,
+		PlacementClaimHolds,
 	}
 
 	for _, metricType := range metricTypes {

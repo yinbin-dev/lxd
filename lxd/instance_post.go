@@ -31,6 +31,7 @@ import (
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/entity"
 	"github.com/canonical/lxd/shared/features"
+	"github.com/canonical/lxd/shared/logger"
 	"github.com/canonical/lxd/shared/version"
 )
 
@@ -1213,19 +1214,31 @@ func migrateInstance(ctx context.Context, s *state.State, inst instance.Instance
 		return err
 	}
 
-	// A running instance claims on the target at the start of the move step, with its config after the move.
+	// A running instance claims on the target at the start of the move step, with its config after the move. A
+	// durable record of the move keeps the claim until the move ends. After a failed or stopped move, the target
+	// releases the claim when no process of the instance runs there.
 	if features.IsEnabled(features.CapabilityPlacement) && inst.IsRunning() {
 		capability, err := moveTargetRequirement(inst.Type(), inst.ExpandedConfig(), inst.ExpandedDevices(), s.GlobalConfig.Dump(), targetArgs)
 		if err != nil {
 			return err
 		}
 
-		err = s.DB.Cluster.Transaction(ctx, func(ctx context.Context, tx *db.ClusterTx) error {
-			return instancePostClaimTarget(ctx, tx, inst, newMember, capability)
-		})
+		endMove := moveClaims.Start(inst.ID())
+		moveOp, err := scheduleMoveClaim(s, inst, srcMember, newMember, capability)
 		if err != nil {
+			endMove()
 			return err
 		}
+
+		// The record finishes after the move ends. A next move of the instance waits for it, so that the two records
+		// do not conflict.
+		defer func() {
+			endMove()
+			waitErr := moveOp.Wait(s.ShutdownCtx)
+			if waitErr != nil {
+				logger.Warn("Failed waiting for the move claim record", logger.Ctx{"instance": inst.Name(), "err": waitErr})
+			}
+		}()
 	}
 
 	// Retrieve storage pool of the source instance.

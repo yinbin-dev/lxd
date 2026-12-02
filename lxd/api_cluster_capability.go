@@ -186,6 +186,12 @@ func capabilityMetrics(ctx context.Context, tx *db.ClusterTx) (*metrics.MetricSe
 		out.AddSamples(metrics.CapabilityUnitsAvailable, metrics.Sample{Labels: labels, Value: float64(available[name])})
 	}
 
+	moveIncomplete, err := moveIncompleteSamples(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+
+	out.AddSamples(metrics.CapabilityMoveIncomplete, moveIncomplete...)
 	return out, nil
 }
 

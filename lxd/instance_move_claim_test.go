@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,4 +76,47 @@ func TestMoveTargetRequirement(t *testing.T) {
 			assert.ElementsMatch(t, test.wantDevices, devices)
 		})
 	}
+}
+
+func TestMoveClaimTrackerWait(t *testing.T) {
+	tracker := &moveClaimTracker{
+		ends:  map[int]chan struct{}{},
+		moves: map[int]int{},
+	}
+
+	// No move of the instance runs on this member.
+	assert.NoError(t, tracker.Wait(context.Background(), 41))
+
+	// A wait ends when the move ends.
+	end := tracker.Start(42)
+	done := make(chan error, 1)
+	go func() {
+		done <- tracker.Wait(context.Background(), 42)
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("The wait ended before the move: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	end()
+	end()
+	assert.NoError(t, <-done)
+	assert.NoError(t, tracker.Wait(context.Background(), 42))
+
+	// A wait ends with the context.
+	end = tracker.Start(43)
+	defer end()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.ErrorIs(t, tracker.Wait(ctx, 43), context.Canceled)
+
+	// Two moves of one instance that overlap: the wait ends only when the two moves end.
+	first := tracker.Start(44)
+	second := tracker.Start(44)
+	second()
+	assert.ErrorIs(t, tracker.Wait(ctx, 44), context.Canceled)
+	first()
+	assert.NoError(t, tracker.Wait(ctx, 44))
 }

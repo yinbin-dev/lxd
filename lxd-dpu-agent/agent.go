@@ -302,73 +302,6 @@ func validateListenAddress(address string) error {
 	return nil
 }
 
-// listenSubnet returns the subnet of the local interface that holds the
-// agent's listen address.
-func listenSubnet(listenAddress string) (*net.IPNet, error) {
-	host, _, err := net.SplitHostPort(listenAddress)
-	if err != nil {
-		return nil, fmt.Errorf("Invalid listen address %q: %w", listenAddress, err)
-	}
-
-	listenIP := net.ParseIP(host)
-	if listenIP == nil {
-		return nil, fmt.Errorf("Listen address %q must contain an IP address", listenAddress)
-	}
-
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil, fmt.Errorf("Failed listing network interfaces: %w", err)
-	}
-
-	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-
-		for _, addr := range addrs {
-			ipNet, ok := addr.(*net.IPNet)
-			if !ok || !ipNet.IP.Equal(listenIP) {
-				continue
-			}
-
-			return &net.IPNet{IP: ipNet.IP.Mask(ipNet.Mask), Mask: ipNet.Mask}, nil
-		}
-	}
-
-	return nil, fmt.Errorf("Failed finding the interface holding the listen address %q", host)
-}
-
-// tokenAddressesInSubnet returns the token addresses in the subnet of the
-// agent's listen address. The join dials only those addresses so that it stays
-// on the agent's network, and fails when the token has none instead of falling
-// back to addresses outside the subnet.
-func tokenAddressesInSubnet(tokenAddresses []string, listenAddress string) ([]string, error) {
-	subnet, err := listenSubnet(listenAddress)
-	if err != nil {
-		return nil, err
-	}
-
-	addresses := make([]string, 0, len(tokenAddresses))
-	for _, address := range tokenAddresses {
-		host, _, splitErr := net.SplitHostPort(address)
-		if splitErr != nil {
-			continue
-		}
-
-		ip := net.ParseIP(host)
-		if ip != nil && subnet.Contains(ip) {
-			addresses = append(addresses, address)
-		}
-	}
-
-	if len(addresses) == 0 {
-		return nil, fmt.Errorf("Join token has no address in the subnet %s of the listen address %q; token addresses: %s", subnet, listenAddress, strings.Join(tokenAddresses, ", "))
-	}
-
-	return addresses, nil
-}
-
 // resolveListenAddress returns the address given on the command line, or the
 // one saved by init when no address was given.
 func resolveListenAddress(stateDir string, flagAddress string) (string, error) {
@@ -540,7 +473,9 @@ func parseCertificate(data []byte) (*x509.Certificate, error) {
 	return x509.ParseCertificate(block.Bytes)
 }
 
-func dialHost(address string, fingerprint string, pair tls.Certificate) (*tls.Conn, *x509.Certificate, error) {
+// dialHost connects to LXD at address from localIP, when set, and checks that
+// LXD presents the certificate the token's fingerprint names.
+func dialHost(address string, localIP net.IP, fingerprint string, pair tls.Certificate) (*tls.Conn, *x509.Certificate, error) {
 	var hostCert *x509.Certificate
 
 	config := &tls.Config{
@@ -563,7 +498,12 @@ func dialHost(address string, fingerprint string, pair tls.Certificate) (*tls.Co
 		},
 	}
 
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", address, config)
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	if localIP != nil {
+		dialer.LocalAddr = &net.TCPAddr{IP: localIP}
+	}
+
+	conn, err := tls.DialWithDialer(dialer, "tcp", address, config)
 	if err != nil {
 		return nil, nil, fmt.Errorf("Failed connecting to LXD: %w", err)
 	}
@@ -577,12 +517,12 @@ func dialHost(address string, fingerprint string, pair tls.Certificate) (*tls.Co
 	return conn, hostCert, nil
 }
 
-// dialHosts tries the given addresses in order until one presents the
-// certificate whose fingerprint the token carries.
-func dialHosts(addresses []string, fingerprint string, pair tls.Certificate) (string, *tls.Conn, *x509.Certificate, error) {
+// dialHosts tries the given addresses in order, from localIP, until one
+// presents the certificate whose fingerprint the token carries.
+func dialHosts(addresses []string, localIP net.IP, fingerprint string, pair tls.Certificate) (string, *tls.Conn, *x509.Certificate, error) {
 	failures := make([]error, 0, len(addresses))
 	for _, address := range addresses {
-		conn, cert, err := dialHost(address, fingerprint, pair)
+		conn, cert, err := dialHost(address, localIP, fingerprint, pair)
 		if err == nil {
 			return address, conn, cert, nil
 		}
@@ -684,11 +624,11 @@ func join(stateDir string, listenAddress string, tokenString string, force bool)
 		return err
 	}
 
-	// Dial only token addresses in the subnet of the listen address, so the
-	// join stays on the agent's network.
-	addresses, err := tokenAddressesInSubnet(token.Addresses, listenAddress)
+	// Join from the listen address: LXD reaches the agent there, and the
+	// agent's address may be a routed loopback with no subnet of its own.
+	listenHost, _, err := net.SplitHostPort(listenAddress)
 	if err != nil {
-		return err
+		return fmt.Errorf("Invalid listen address %q: %w", listenAddress, err)
 	}
 
 	pair, err := loadKeyPair(stateDir)
@@ -696,7 +636,7 @@ func join(stateDir string, listenAddress string, tokenString string, force bool)
 		return err
 	}
 
-	hostAddress, conn, hostCert, err := dialHosts(addresses, token.Fingerprint, pair)
+	hostAddress, conn, hostCert, err := dialHosts(token.Addresses, net.ParseIP(listenHost), token.Fingerprint, pair)
 	if err != nil {
 		return err
 	}

@@ -160,6 +160,7 @@ const (
 	InstanceNBDExport
 	VolumeNBDImport
 	ConstituentAddToken
+	InstanceMoveClaim
 
 	// upperBound is used only to enforce consistency in the package on init.
 	// Make sure it's always the last item in this list.
@@ -440,6 +441,8 @@ func (t Type) Description() string {
 		return "Exporting instance snapshot over NBD"
 	case VolumeNBDImport:
 		return "Importing storage volume over NBD"
+	case InstanceMoveClaim:
+		return "Holding the claim of an instance move"
 
 	// It should never be possible to reach the default clause.
 	// See the init function.
@@ -485,7 +488,7 @@ func (t Type) EntityType() entity.Type {
 	case BackupCreate, ConsoleShow, InstanceFreeze, InstanceUpdate, InstanceUnfreeze,
 		InstanceStart, InstanceStop, InstanceRestart, InstanceRename, InstanceMigrate, InstanceLiveMigrate,
 		InstanceDelete, InstanceRebuild, SnapshotRestore, CommandExec, SnapshotCreate, InstanceCopy,
-		ReplicatorRunInstanceForward, ReplicatorSnapshotInstance, InstanceNBDExport:
+		ReplicatorRunInstanceForward, ReplicatorSnapshotInstance, InstanceNBDExport, InstanceMoveClaim:
 		return entity.TypeInstance
 
 	// Instance backup operations.
@@ -583,6 +586,8 @@ func (t Type) ConflictAction() ConflictAction {
 		return ConflictActionFail // Prevents a promote and a demote of the same project from interleaving their storage transitions; the project URL is used as the per-project conflict reference.
 	case InstanceNBDExport, VolumeNBDImport:
 		return ConflictActionFail // A volume session takes the NBD lock name of the volume as its conflict reference, which extends that lock across the cluster.
+	case InstanceMoveClaim:
+		return ConflictActionFail // One instance has at most one move claim record; the instance URL is the conflict reference.
 	}
 
 	return ConflictActionNone

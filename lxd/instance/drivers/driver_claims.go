@@ -2,7 +2,6 @@ package drivers
 
 import (
 	"context"
-	"strings"
 
 	"github.com/canonical/lxd/lxd/db"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
@@ -68,78 +67,25 @@ type localCapabilityClaims struct {
 	d *common
 }
 
-// reconcile makes the capability claims of the instance agree with its expanded config, in tx, and returns the changes
-// to its volatile.<name>.unmet keys. running tells if the instance runs.
+// of returns the claims of the instance on this member in tx.
+func (c localCapabilityClaims) of(tx *db.ClusterTx) instance.InstanceClaims {
+	return instance.ClaimsOf(tx, tx.GetNodeID(), int64(c.d.id))
+}
+
+// reconcile makes the capability claims of the instance agree with its expanded config, in tx, writes the changes to
+// its volatile.<name>.unmet keys, and returns them. running tells if the instance runs.
 func (c localCapabilityClaims) reconcile(ctx context.Context, tx *db.ClusterTx, running bool) (map[string]string, error) {
-	requirement, err := placement.DeriveCapabilityRequirement(c.d.dbType, c.d.expandedConfig, c.d.expandedDevices)
-	if err != nil {
-		return nil, err
-	}
-
-	member, err := tx.GetNodeByID(ctx, tx.GetNodeID())
-	if err != nil {
-		return nil, err
-	}
-
-	// A start decides each preferred device again, so the volatile.<name>.unmet keys of an earlier run do not count.
-	localConfig := c.d.localConfig
-	if !running {
-		localConfig = withoutUnmetKeys(c.d.localConfig)
-	}
-
 	intent := placement.IntentStart
 	if running {
 		intent = placement.IntentRunningUpdate
 	}
 
-	changes, err := placement.ReconcileClaims(ctx, tx, placement.ReconcileTarget{
-		Member:      member,
-		InstanceID:  int64(c.d.id),
-		Type:        c.d.dbType,
-		Requirement: requirement,
-		LocalConfig: localConfig,
-		Intent:      intent,
-	})
-	if err != nil || running {
-		return changes, err
-	}
-
-	return withStaleUnmetKeysCleared(c.d.localConfig, changes), nil
-}
-
-// isUnmetKey reports whether key is a volatile.<name>.unmet key.
-func isUnmetKey(key string) bool {
-	return strings.HasPrefix(key, "volatile.") && strings.HasSuffix(key, ".unmet")
-}
-
-// withoutUnmetKeys returns a copy of config without its volatile.<name>.unmet keys.
-func withoutUnmetKeys(config map[string]string) map[string]string {
-	out := make(map[string]string, len(config))
-	for key, value := range config {
-		if !isUnmetKey(key) {
-			out[key] = value
-		}
-	}
-
-	return out
-}
-
-// withStaleUnmetKeysCleared returns changes with a removal of each volatile.<name>.unmet key of config that changes
-// does not set again.
-func withStaleUnmetKeysCleared(config map[string]string, changes map[string]string) map[string]string {
-	for key := range config {
-		if !isUnmetKey(key) || changes[key] == "true" {
-			continue
-		}
-
-		if changes == nil {
-			changes = map[string]string{}
-		}
-
-		changes[key] = ""
-	}
-
-	return changes
+	return c.of(tx).Reconcile(ctx, instance.ClaimSubject{
+		Type:            c.d.dbType,
+		ExpandedConfig:  c.d.expandedConfig,
+		ExpandedDevices: c.d.expandedDevices,
+		LocalConfig:     c.d.localConfig,
+	}, intent)
 }
 
 // claimAtStart makes the capability claim of the instance agree with its expanded config before its devices start,
@@ -154,16 +100,7 @@ func (c localCapabilityClaims) claimAtStart(ctx context.Context) (revert.Hook, e
 		}
 
 		// The start applies the CPUs of the config to the guest.
-		err = c.d.capabilityWarnings().Clear(ctx, tx)
-		if err != nil {
-			return err
-		}
-
-		if len(changes) == 0 {
-			return nil
-		}
-
-		return tx.UpdateInstanceConfig(c.d.id, changes)
+		return c.d.capabilityWarnings().Clear(ctx, tx)
 	})
 	if err != nil {
 		return nil, err

@@ -16,7 +16,6 @@ import (
 	"github.com/canonical/lxd/lxd/db/warningtype"
 	"github.com/canonical/lxd/lxd/device/cdi"
 	"github.com/canonical/lxd/lxd/instance"
-	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/instance/operationlock"
 	"github.com/canonical/lxd/lxd/metrics"
 	"github.com/canonical/lxd/lxd/placement"
@@ -540,10 +539,10 @@ func reconcileRunningLocalInstance(ctx context.Context, tx *db.ClusterTx, inst i
 	changes, err := placement.ReconcileClaims(ctx, tx, placement.ReconcileTarget{
 		Member:      member,
 		InstanceID:  int64(inst.ID()),
+		Type:        inst.Type(),
 		Requirement: requirement,
 		LocalConfig: inst.LocalConfig(),
-		RunningVM:   inst.Type() == instancetype.VM,
-		Running:     true,
+		Intent:      placement.IntentRunningUpdate,
 	})
 	if err != nil {
 		return err

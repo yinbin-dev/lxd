@@ -10,6 +10,7 @@ import (
 
 	"github.com/canonical/lxd/lxd/db"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
+	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/placement/internal/models"
 	"github.com/canonical/lxd/shared/features"
 )
@@ -52,13 +53,14 @@ func TestReconcileClaims(t *testing.T) {
 		assert.Subset(t, claim().DedicatedCPUs, first)
 
 		// A running VM cannot move to a different pool.
-		target.RunningVM = true
+		target.Type = instancetype.VM
+		target.Intent = IntentRunningUpdate
 		target.Requirement = &CapabilityRequirement{Devices: []models.DeviceRequirement{gpu}, CPUPool: CPUPoolShared, CPUCount: 2}
 		_, err = ReconcileClaims(ctx, tx, target)
 		require.ErrorIs(t, err, ErrRunningVMPoolChange)
 
 		// The GPU goes away. Its unit goes with it, and the CPUs stay.
-		target.RunningVM = false
+		target.Intent = IntentStart
 		target.Requirement = &CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: 6}
 		_, err = ReconcileClaims(ctx, tx, target)
 		require.NoError(t, err)
@@ -125,7 +127,11 @@ func TestReconcileClaimsRunningVMPreferDedicated(t *testing.T) {
 	reconcile := func(runningVM bool) (dbCluster.InstanceClaim, error) {
 		var claim dbCluster.InstanceClaim
 		err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
-			target := ReconcileTarget{Member: member, InstanceID: 1, RunningVM: runningVM, Requirement: &CapabilityRequirement{CPUPool: models.CPUPoolPreferDedicated, CPUCount: 6}}
+			target := ReconcileTarget{Member: member, InstanceID: 1, Type: instancetype.VM, Requirement: &CapabilityRequirement{CPUPool: models.CPUPoolPreferDedicated, CPUCount: 6}}
+			if runningVM {
+				target.Intent = IntentRunningUpdate
+			}
+
 			_, err := ReconcileClaims(ctx, tx, target)
 			if err != nil {
 				return err
@@ -203,7 +209,12 @@ func TestReconcileClaimsScaleUpNodes(t *testing.T) {
 	resize := func(count int64, running bool) (dbCluster.InstanceClaim, error) {
 		var claim dbCluster.InstanceClaim
 		err := testCluster.Transaction(context.Background(), func(ctx context.Context, tx *db.ClusterTx) error {
-			_, err := ReconcileClaims(ctx, tx, ReconcileTarget{Member: member, InstanceID: 1, Running: running, Requirement: &CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: count}})
+			target := ReconcileTarget{Member: member, InstanceID: 1, Requirement: &CapabilityRequirement{CPUPool: CPUPoolDedicated, CPUCount: count}}
+			if running {
+				target.Intent = IntentRunningUpdate
+			}
+
+			_, err := ReconcileClaims(ctx, tx, target)
 			if err != nil {
 				return err
 			}
@@ -393,12 +404,16 @@ func TestReconcileClaimsClaimOnly(t *testing.T) {
 				claims := make([]dbCluster.InstanceClaim, 0, len(test.steps))
 				for _, s := range test.steps {
 					requirement := s.requirement
+					intent := IntentRunningUpdate
+					if s.claimOnly {
+						intent = IntentProfileChange
+					}
+
 					_, err := ReconcileClaims(ctx, tx, ReconcileTarget{
 						Member:      member,
 						InstanceID:  1,
 						Requirement: &requirement,
-						Running:     true,
-						ClaimOnly:   s.claimOnly,
+						Intent:      intent,
 					})
 					require.NoError(t, err)
 

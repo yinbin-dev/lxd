@@ -82,7 +82,7 @@ func TestReconcilerMatchDevices(t *testing.T) {
 
 	// A claim that keeps its held units releases nothing, and gets only the units of the devices without one.
 	r = newReconciler()
-	r.target.ClaimOnly = true
+	r.policy.keepsHeld = true
 	r.matchDevices()
 	assert.Equal(t, []string{"gpu4"}, deviceNames(r.deficit.Devices))
 	assert.Empty(t, r.release)

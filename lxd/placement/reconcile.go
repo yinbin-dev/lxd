@@ -10,6 +10,7 @@ import (
 
 	"github.com/canonical/lxd/lxd/db"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
+	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/placement/internal/models"
 	"github.com/canonical/lxd/shared/features"
 )
@@ -28,27 +29,31 @@ type ReconcileTarget struct {
 	// InstanceID is the ID of the instance row.
 	InstanceID int64
 
+	// Type is the type of the instance. The CPU claim of a running VM cannot move to a different pool.
+	Type instancetype.Type
+
 	// Requirement is the capability requirement of the new expanded config.
 	Requirement *CapabilityRequirement
 
 	// LocalConfig is the local config of the instance, for its volatile.<name>.unmet keys.
 	LocalConfig map[string]string
 
-	// RunningVM is true for a VM that runs. Its CPU claim cannot move to a different pool.
-	RunningVM bool
+	// Intent is the event that changes the claim.
+	Intent Intent
+}
 
-	// Running is true for an instance that runs. A CPU increase cannot add a NUMA node to it.
-	Running bool
-
-	// ClaimOnly claims the units that the requirement adds, and keeps the units that it drops. The guest can use the
-	// dropped units until it applies the new config, and a later reconciliation without ClaimOnly releases them.
-	ClaimOnly bool
+// runningVM reports whether the target is a VM that runs during the change.
+func (t ReconcileTarget) runningVM() bool {
+	return t.Intent.policy().running && t.Type == instancetype.VM
 }
 
 // reconciler is one reconciliation of the claims of an instance on its member with the requirement of its config.
 type reconciler struct {
 	// target is the instance and the requirement of its config.
 	target ReconcileTarget
+
+	// policy is the policy of the intent of target.
+	policy intentPolicy
 
 	// have is the claim of the instance on its member.
 	have dbCluster.InstanceClaim
@@ -82,7 +87,7 @@ type reconciler struct {
 // plan of the CPU claim keeps the held CPUs first. It returns the changes to the volatile.<name>.unmet keys: "true"
 // to set a key, and "" to remove it. It writes nothing when the claims already agree. The error wraps
 // ErrNoEligibleCandidate when the member cannot supply a required unit, and ErrCPUsOnNewNUMANode when a CPU increase
-// needs a NUMA node that the instance does not use. With ClaimOnly, the claims keep each unit that they held.
+// needs a NUMA node that the instance does not use. With IntentProfileChange, the claims keep each unit that they held.
 func ReconcileClaims(ctx context.Context, tx *db.ClusterTx, target ReconcileTarget) (map[string]string, error) {
 	if !features.IsEnabled(features.CapabilityPlacement) || target.Requirement == nil {
 		return nil, nil
@@ -131,6 +136,7 @@ func newReconciler(ctx context.Context, tx *db.ClusterTx, target ReconcileTarget
 
 	r := &reconciler{
 		target:  target,
+		policy:  target.Intent.policy(),
 		have:    have,
 		want:    *target.Requirement,
 		deficit: CapabilityRequirement{RequestedNUMANodes: target.Requirement.RequestedNUMANodes},
@@ -182,7 +188,7 @@ func (r *reconciler) matchDevices() {
 			}
 
 			continue
-		case held && r.target.ClaimOnly:
+		case held && r.policy.keepsHeld:
 			continue // The device keeps its unit until the guest applies the new config.
 		case held:
 			r.release = append(r.release, device.Device)
@@ -194,7 +200,7 @@ func (r *reconciler) matchDevices() {
 	}
 
 	for name := range r.have.Devices {
-		if !wanted[name] && !r.target.ClaimOnly {
+		if !wanted[name] && !r.policy.keepsHeld {
 			r.release = append(r.release, name)
 		}
 	}
@@ -211,7 +217,7 @@ func (r *reconciler) matchDevices() {
 // it puts the CPU requirement in the deficit, with the held CPUs first.
 func (r *reconciler) matchCPUs() error {
 	var err error
-	r.keepCPUs, err = cpuClaimAgrees(r.have, r.want, r.target.RunningVM, r.cpuRows)
+	r.keepCPUs, err = cpuClaimAgrees(r.have, r.want, r.target.runningVM(), r.cpuRows)
 	if err != nil {
 		return err
 	}
@@ -258,11 +264,11 @@ func (r *reconciler) planDeficit(ctx context.Context, tx *db.ClusterTx) (*ClaimP
 		return nil, fmt.Errorf("Failed claiming the capability of the instance on member %q: %w", r.target.Member.Name, err)
 	}
 
-	if r.target.RunningVM && plan != nil && movesCPUPool(r.have, plan) {
+	if r.target.runningVM() && plan != nil && movesCPUPool(r.have, plan) {
 		return nil, ErrRunningVMPoolChange
 	}
 
-	if r.target.Running && plan != nil && plan.Rung.Pool != "" && (len(r.have.DedicatedCPUs) > 0 || len(r.have.SharedCPUs) > 0) {
+	if r.policy.running && plan != nil && plan.Rung.Pool != "" && (len(r.have.DedicatedCPUs) > 0 || len(r.have.SharedCPUs) > 0) {
 		capacity, err := dbCluster.GetMemberCapacity(ctx, tx.Tx(), r.target.Member.ID)
 		if err != nil {
 			return nil, err
@@ -284,7 +290,7 @@ func (r *reconciler) write(ctx context.Context, tx *db.ClusterTx, plan *ClaimPla
 		return err
 	}
 
-	if r.target.ClaimOnly && !r.keepCPUs {
+	if r.policy.keepsHeld && !r.keepCPUs {
 		err = r.claimDroppedCPUs(ctx, tx, plan)
 		if err != nil {
 			return err

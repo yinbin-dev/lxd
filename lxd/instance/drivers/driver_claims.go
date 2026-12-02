@@ -7,7 +7,6 @@ import (
 	"github.com/canonical/lxd/lxd/db"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
 	"github.com/canonical/lxd/lxd/instance"
-	"github.com/canonical/lxd/lxd/instance/instancetype"
 	"github.com/canonical/lxd/lxd/instance/operationlock"
 	"github.com/canonical/lxd/lxd/placement"
 	"github.com/canonical/lxd/shared/features"
@@ -88,13 +87,18 @@ func (c localCapabilityClaims) reconcile(ctx context.Context, tx *db.ClusterTx, 
 		localConfig = withoutUnmetKeys(c.d.localConfig)
 	}
 
+	intent := placement.IntentStart
+	if running {
+		intent = placement.IntentRunningUpdate
+	}
+
 	changes, err := placement.ReconcileClaims(ctx, tx, placement.ReconcileTarget{
 		Member:      member,
 		InstanceID:  int64(c.d.id),
+		Type:        c.d.dbType,
 		Requirement: requirement,
 		LocalConfig: localConfig,
-		RunningVM:   running && c.d.dbType == instancetype.VM,
-		Running:     running,
+		Intent:      intent,
 	})
 	if err != nil || running {
 		return changes, err

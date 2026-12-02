@@ -143,11 +143,10 @@ func claimProfileChangeInstance(ctx context.Context, tx *db.ClusterTx, globalCon
 	changes, err := placement.ReconcileClaims(ctx, tx, placement.ReconcileTarget{
 		Member:      member,
 		InstanceID:  int64(inst.ID),
+		Type:        inst.Type,
 		Requirement: requirement,
 		LocalConfig: inst.Config,
-		RunningVM:   inst.Type == instancetype.VM,
-		Running:     true,
-		ClaimOnly:   true,
+		Intent:      placement.IntentProfileChange,
 	})
 	if errors.Is(err, placement.ErrNoEligibleCandidate) {
 		return api.StatusErrorf(http.StatusConflict, "%v", err)

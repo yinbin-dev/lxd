@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
+	deviceConfig "github.com/canonical/lxd/lxd/device/config"
 )
 
 func TestKindOf(t *testing.T) {
@@ -67,6 +68,63 @@ func TestClaimRungPreferred(t *testing.T) {
 	assert.Equal(t, 0, ClaimRung{GPUs: false}.Preferred(FamilyGPU, 3))
 	assert.Equal(t, 1, ClaimRung{NICs: 1}.Preferred(FamilyNIC, 3))
 	assert.Equal(t, 0, ClaimRung{GPUs: true, NICs: 1}.Preferred(nil, 3))
+}
+
+func TestUnitKindRequirement(t *testing.T) {
+	tests := []struct {
+		name   string
+		device deviceConfig.Device
+		want   dbCluster.ResourceType
+		ok     bool
+	}{
+		{name: "GPU without gputype", device: deviceConfig.Device{"type": "gpu"}, want: dbCluster.ResourceTypeGPUPhysical, ok: true},
+		{name: "Physical GPU", device: deviceConfig.Device{"type": "gpu", "gputype": "physical"}, want: dbCluster.ResourceTypeGPUPhysical, ok: true},
+		{name: "GPU VF", device: deviceConfig.Device{"type": "gpu", "gputype": "sriov"}, want: dbCluster.ResourceTypeGPUSRIOV, ok: true},
+		{name: "MIG GPU", device: deviceConfig.Device{"type": "gpu", "gputype": "mig"}, want: dbCluster.ResourceTypeGPUMIG, ok: true},
+		{name: "mdev GPU", device: deviceConfig.Device{"type": "gpu", "gputype": "mdev"}},
+		{name: "SR-IOV NIC", device: deviceConfig.Device{"type": "nic", "acceleration": "sriov"}, want: dbCluster.ResourceTypeNICAccel, ok: true},
+		{name: "vDPA NIC", device: deviceConfig.Device{"type": "nic", "acceleration": "vdpa"}, want: dbCluster.ResourceTypeNICAccel, ok: true},
+		{name: "NIC without acceleration", device: deviceConfig.Device{"type": "nic"}},
+		{name: "Disk", device: deviceConfig.Device{"type": "disk"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []DeviceRequirement
+			for _, kind := range UnitKinds() {
+				device, ok, err := kind.Requirement("dev0", tt.device)
+				require.NoError(t, err)
+				if ok {
+					assert.Equal(t, kind.ResourceType(), device.ResourceType)
+					got = append(got, device)
+				}
+			}
+
+			if !tt.ok {
+				assert.Empty(t, got)
+				return
+			}
+
+			require.Len(t, got, 1)
+			assert.Equal(t, tt.want, got[0].ResourceType)
+			assert.Equal(t, "dev0", got[0].Device)
+			assert.True(t, got[0].Required)
+		})
+	}
+
+	_, _, err := gpuMIG{}.Requirement("dev0", deviceConfig.Device{"type": "gpu", "gputype": "mig", "mig.gi": "x"})
+	assert.Error(t, err)
+}
+
+func TestMIGSelectorUUID(t *testing.T) {
+	row := dbCluster.DeviceUnits{InventoryRow: dbCluster.InventoryRow{GroupKey: "MIG-74c6a31a-fde5-5c61-973b-70e12346c202"}}
+	for _, uuid := range []string{"MIG-74c6a31a-fde5-5c61-973b-70e12346c202", "74c6a31a-fde5-5c61-973b-70e12346c202"} {
+		want, ok, err := gpuMIG{}.Requirement("dev0", deviceConfig.Device{"type": "gpu", "gputype": "mig", "mig.uuid": uuid})
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, want.MIGUUID, row.GroupKey, uuid)
+		assert.True(t, gpuMIG{}.Matches(want, row), uuid)
+	}
 }
 
 func TestUnitKindWholeAndParent(t *testing.T) {

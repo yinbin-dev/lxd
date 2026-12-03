@@ -19,6 +19,7 @@ type DeviceRequirement struct {
 	MIGUUID      string                 // From the mig.uuid of a gpu_mig device, or from a CDI id. "" if not set.
 	MIGGI        int64                  // From mig.gi of a gpu_mig device. -1 when not set.
 	MIGCI        int64                  // From mig.ci of a gpu_mig device. -1 when not set.
+	ParentPCI    string                 // From the pci of a gpu_mig device, the parent GPU of mig.gi and mig.ci. "" if not set.
 	VendorID     string                 // From the vendorid of a gpu device. "" if not set.
 	ProductID    string                 // From the productid of a gpu device. "" if not set.
 	Required     bool                   // False when the device sets required=false.

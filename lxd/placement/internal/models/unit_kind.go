@@ -1,8 +1,16 @@
 package models
 
 import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
 	clusterConfig "github.com/canonical/lxd/lxd/cluster/config"
 	dbCluster "github.com/canonical/lxd/lxd/db/cluster"
+	deviceConfig "github.com/canonical/lxd/lxd/device/config"
+	"github.com/canonical/lxd/lxd/device/pci"
+	"github.com/canonical/lxd/shared"
 )
 
 // LadderShape is how the rungs of a claim give up the preferred devices of a family.
@@ -79,6 +87,10 @@ type UnitKind interface {
 	// Family returns the family of the kind.
 	Family() *UnitFamily
 
+	// Requirement returns the requirement of the device name, and false when the device asks for no unit of the
+	// kind.
+	Requirement(name string, device deviceConfig.Device) (DeviceRequirement, bool, error)
+
 	// Matches reports whether a unit of row serves want, after the checks of the resource type, the vendor and the
 	// product.
 	Matches(want DeviceRequirement, row dbCluster.DeviceUnits) bool
@@ -108,6 +120,30 @@ func KindOf(resourceType dbCluster.ResourceType) (UnitKind, bool) {
 	return nil, false
 }
 
+// newDeviceRequirement returns the requirement of the device name for a unit of resourceType, without a selector.
+func newDeviceRequirement(name string, resourceType dbCluster.ResourceType, device deviceConfig.Device) DeviceRequirement {
+	return DeviceRequirement{
+		Device:       name,
+		ResourceType: resourceType,
+		MIGGI:        -1,
+		MIGCI:        -1,
+		Required:     shared.IsTrueOrEmpty(device["required"]),
+	}
+}
+
+// newGPURequirement returns the requirement of the gpu device name for a unit of resourceType, and false when the
+// device is not a gpu device of one of gpuTypes.
+func newGPURequirement(name string, resourceType dbCluster.ResourceType, device deviceConfig.Device, gpuTypes ...string) (DeviceRequirement, bool) {
+	if device["type"] != "gpu" || !slices.Contains(gpuTypes, device["gputype"]) {
+		return DeviceRequirement{}, false
+	}
+
+	gpu := newDeviceRequirement(name, resourceType, device)
+	gpu.VendorID = device["vendorid"]
+	gpu.ProductID = device["productid"]
+	return gpu, true
+}
+
 // gpuPhysical is a whole physical GPU.
 type gpuPhysical struct{}
 
@@ -119,6 +155,12 @@ func (gpuPhysical) ResourceType() dbCluster.ResourceType {
 // Family returns the GPU family.
 func (gpuPhysical) Family() *UnitFamily {
 	return FamilyGPU
+}
+
+// Requirement returns the requirement of a gpu device with the physical gputype, or without a gputype.
+func (gpuPhysical) Requirement(name string, device deviceConfig.Device) (DeviceRequirement, bool, error) {
+	gpu, ok := newGPURequirement(name, dbCluster.ResourceTypeGPUPhysical, device, "", "physical")
+	return gpu, ok, nil
 }
 
 // Matches reports true: a physical GPU has no selector.
@@ -149,6 +191,12 @@ func (gpuSRIOV) Family() *UnitFamily {
 	return FamilyGPU
 }
 
+// Requirement returns the requirement of a gpu device with the sriov gputype.
+func (gpuSRIOV) Requirement(name string, device deviceConfig.Device) (DeviceRequirement, bool, error) {
+	gpu, ok := newGPURequirement(name, dbCluster.ResourceTypeGPUSRIOV, device, "sriov")
+	return gpu, ok, nil
+}
+
 // Matches reports true: a GPU VF has no selector.
 func (gpuSRIOV) Matches(DeviceRequirement, dbCluster.DeviceUnits) bool {
 	return true
@@ -177,7 +225,22 @@ func (gpuMIG) Family() *UnitFamily {
 	return FamilyGPU
 }
 
-// Matches reports whether the MIG device of row has the UUID, the GI and the CI that want selects.
+// Requirement returns the requirement of a gpu device with the mig gputype, with its MIG selector.
+func (gpuMIG) Requirement(name string, device deviceConfig.Device) (DeviceRequirement, bool, error) {
+	gpu, ok := newGPURequirement(name, dbCluster.ResourceTypeGPUMIG, device, "mig")
+	if !ok {
+		return DeviceRequirement{}, false, nil
+	}
+
+	err := setMIGSelector(&gpu, device)
+	if err != nil {
+		return DeviceRequirement{}, false, err
+	}
+
+	return gpu, true, nil
+}
+
+// Matches reports whether the MIG device of row has the UUID, the GI, the CI and the parent GPU that want selects.
 func (gpuMIG) Matches(want DeviceRequirement, row dbCluster.DeviceUnits) bool {
 	if want.MIGUUID != "" && row.GroupKey != want.MIGUUID {
 		return false
@@ -188,6 +251,10 @@ func (gpuMIG) Matches(want DeviceRequirement, row dbCluster.DeviceUnits) bool {
 	}
 
 	if want.MIGCI >= 0 && (row.MIGCI == nil || *row.MIGCI != want.MIGCI) {
+		return false
+	}
+
+	if want.ParentPCI != "" && row.PCIAddress != want.ParentPCI {
 		return false
 	}
 
@@ -204,6 +271,51 @@ func (gpuMIG) Parent(row dbCluster.DeviceUnits) string {
 	return row.PCIAddress
 }
 
+// setMIGSelector sets the MIG selector of gpu from mig.uuid, mig.gi and mig.ci, or a CDI id of the device.
+func setMIGSelector(gpu *DeviceRequirement, device deviceConfig.Device) error {
+	// The inventory keys a MIG device by its UUID with the MIG- prefix, which mig.uuid can leave out.
+	gpu.MIGUUID = device["mig.uuid"]
+	if gpu.MIGUUID != "" && !strings.HasPrefix(gpu.MIGUUID, "MIG-") {
+		gpu.MIGUUID = "MIG-" + gpu.MIGUUID
+	}
+
+	if device["mig.gi"] != "" {
+		gi, err := strconv.ParseInt(device["mig.gi"], 10, 64)
+		if err != nil {
+			return fmt.Errorf("Invalid \"mig.gi\": %w", err)
+		}
+
+		gpu.MIGGI = gi
+	}
+
+	if device["mig.ci"] != "" {
+		ci, err := strconv.ParseInt(device["mig.ci"], 10, 64)
+		if err != nil {
+			return fmt.Errorf("Invalid \"mig.ci\": %w", err)
+		}
+
+		gpu.MIGCI = ci
+	}
+
+	// mig.gi and mig.ci number the MIG devices of one GPU, so the pci of the parent GPU limits the match.
+	if device["pci"] != "" {
+		gpu.ParentPCI = pci.NormaliseAddress(device["pci"])
+	}
+
+	// A CDI id of the form "<vendor>/mig=MIG-<uuid>" names one MIG device by its UUID. An indexed CDI id names a
+	// MIG device by its position on one host, which placement cannot resolve on a different member.
+	_, name, ok := strings.Cut(device["id"], "/mig=")
+	if ok && !strings.HasPrefix(name, "MIG-") {
+		return fmt.Errorf("Indexed MIG CDI id %q cannot be placed, use mig.uuid, or mig.gi and mig.ci", device["id"])
+	}
+
+	if ok {
+		gpu.MIGUUID = name
+	}
+
+	return nil
+}
+
 // nicAccel is a virtual function of an accelerated network card.
 type nicAccel struct{}
 
@@ -215,6 +327,15 @@ func (nicAccel) ResourceType() dbCluster.ResourceType {
 // Family returns the NIC family.
 func (nicAccel) Family() *UnitFamily {
 	return FamilyNIC
+}
+
+// Requirement returns the requirement of a nic device with acceleration set to sriov or vdpa.
+func (nicAccel) Requirement(name string, device deviceConfig.Device) (DeviceRequirement, bool, error) {
+	if device["type"] != "nic" || (device["acceleration"] != "sriov" && device["acceleration"] != "vdpa") {
+		return DeviceRequirement{}, false, nil
+	}
+
+	return newDeviceRequirement(name, dbCluster.ResourceTypeNICAccel, device), true, nil
 }
 
 // Matches reports true: an accelerated NIC VF has no selector.

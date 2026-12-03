@@ -79,6 +79,7 @@ import (
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/cancel"
 	"github.com/canonical/lxd/shared/entity"
+	"github.com/canonical/lxd/shared/features"
 	"github.com/canonical/lxd/shared/logger"
 	"github.com/canonical/lxd/shared/version"
 )
@@ -2016,6 +2017,14 @@ func (d *Daemon) init() (err error) {
 	err = warnings.ResolveWarningsByLocalNodeOlderThan(d.db.Cluster, d.startTime)
 	if err != nil {
 		logger.Warn("Failed resolving warnings", logger.Ctx{"err": err})
+	}
+
+	// Record the GPU and NIC inventory of this member for capability placement.
+	if features.IsEnabled(features.CapabilityPlacement) && !d.os.MockMode {
+		err = discoverResourceInventory(d.shutdownCtx, d.State())
+		if err != nil {
+			logger.Warn("Failed discovering the resource inventory", logger.Ctx{"err": err})
+		}
 	}
 
 	// Start cluster tasks if needed.

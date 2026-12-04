@@ -645,7 +645,16 @@ func (d *lxc) initLXC(config bool) (*liblxc.Container, error) {
 		return nil, err
 	}
 
-	if d.state.OS.CoreScheduling.Load() {
+	// Only a start reads the core scheduling setting. LXC gives each container its own cookie, also in the shared pool.
+	coreSched := coreSchedPolicy{}
+	if config {
+		coreSched, err = d.coreScheduling()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if coreSched.enabled {
 		err = lxcSetConfigItem(cc, "lxc.sched.core", "1")
 		if err != nil {
 			return nil, err

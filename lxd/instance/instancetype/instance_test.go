@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/canonical/lxd/shared/features"
 )
 
 func TestConfigKeyCheckerMicroVM(t *testing.T) {
@@ -45,6 +47,42 @@ func TestConfigKeyCheckerMicroVM(t *testing.T) {
 		t.Run(tt.key, func(t *testing.T) {
 			_, err := ConfigKeyChecker(tt.key, MicroVM)
 			if tt.valid {
+				assert.NoError(t, err)
+			} else {
+				assert.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestLimitsCPUEvenCount(t *testing.T) {
+	checker, err := ConfigKeyChecker("limits.cpu", Any)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Without the feature preview, each count is valid.
+	assert.NoError(t, checker("3"))
+
+	features.EnableForTest(t, features.CapabilityPlacement)
+	tests := []struct {
+		value string
+		valid bool
+	}{
+		{"", true},
+		{"2", true},
+		{"4", true},
+		{"1", false},
+		{"3", false},
+		{"0-2", true},
+		{"0,2,4", true},
+		{"x", false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.value, func(t *testing.T) {
+			err := checker(test.value)
+			if test.valid {
 				assert.NoError(t, err)
 			} else {
 				assert.Error(t, err)

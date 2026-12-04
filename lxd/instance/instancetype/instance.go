@@ -230,13 +230,22 @@ var InstanceConfigKeysAny = map[string]func(value string) error{
 	// lxdmeta:generate(entities=instance; group=resource-limits; key=limits.cpu)
 	// A number or a specific range of CPUs to expose to the instance.
 	//
+	// With the `capability_placement` feature preview, a number must be even.
+	//
 	// See {ref}`instance-options-limits-cpu` for more information.
 	// ---
 	//  type: string
-	//  defaultdesc: 1 (VMs)
+	//  defaultdesc: 1 (VMs), 2 (VMs with the `capability_placement` feature preview)
 	//  liveupdate: yes
 	//  shortdesc: Which CPUs to expose to the instance
-	"limits.cpu": validate.Optional(validate.IsValidCPUSet),
+	"limits.cpu": validate.Optional(func(value string) error {
+		err := validate.IsValidCPUSet(value)
+		if err != nil {
+			return err
+		}
+
+		return validateEvenCPUCount(value)
+	}),
 
 	// lxdmeta:generate(entities=instance; group=resource-limits; key=limits.cpu.nodes)
 	// A comma-separated list of NUMA node IDs or ranges to place the instance CPUs on.
@@ -1502,4 +1511,23 @@ func ConfigKeyChecker(key string, instanceType Type) (func(value string) error, 
 	}
 
 	return nil, fmt.Errorf("Unknown configuration key: %q", key)
+}
+
+// validateEvenCPUCount returns an error when value is an odd CPU count and the capability_placement feature preview is
+// enabled. A cpuset names each CPU, thus it can have an odd number of CPUs.
+func validateEvenCPUCount(value string) error {
+	if !features.IsEnabled(features.CapabilityPlacement) || validate.IsStaticCPUPinning(value) == nil {
+		return nil
+	}
+
+	count, err := strconv.Atoi(value)
+	if err != nil {
+		return err
+	}
+
+	if count%2 != 0 {
+		return errors.New("The CPU count must be even")
+	}
+
+	return nil
 }

@@ -1071,6 +1071,24 @@ func clusterValidateConfig(config map[string]string, current map[string]string) 
 			_, err := inventory.ParseOvercommitPercentage(value)
 			return err
 		})
+
+		// lxdmeta:generate(entities=cluster; group=cluster; key=resources.cpu.dedicated.core_scheduling)
+		// Whether instances in the dedicated pool get core scheduling. Each instance gets its own cookie, and all
+		// QEMU threads of a VM share the cookie of its vCPU threads. A change applies at the next start of an instance.
+		// ---
+		//  type: bool
+		//  defaultdesc: `true`
+		//  shortdesc: Core scheduling in the dedicated CPU pool
+		clusterConfigKeys["resources.cpu.dedicated.core_scheduling"] = validate.Optional(validate.IsBool)
+
+		// lxdmeta:generate(entities=cluster; group=cluster; key=resources.cpu.shared.core_scheduling)
+		// Whether instances in the shared pool get core scheduling. The VMs of one project share one cookie, and
+		// each container gets its own cookie. A change applies at the next start of an instance.
+		// ---
+		//  type: bool
+		//  defaultdesc: `false`
+		//  shortdesc: Core scheduling in the shared CPU pool
+		clusterConfigKeys["resources.cpu.shared.core_scheduling"] = validate.Optional(validate.IsBool)
 	}
 
 	for k, v := range config {

@@ -593,8 +593,9 @@ func deviceTaskBalance(s *state.State) {
 		return
 	}
 
-	// The load of each shared CPU.
+	// The load of each shared CPU, and the instances that the balancer counts in lxd_cpu_split_instances.
 	load := newSharedLoad(balanceCPUs, numaNodeToCPU, cpuRows)
+	splits := newCPUSplits(cpuRows)
 
 	fixedInstances := map[int64][]instance.Instance{}
 	balancedInstances := map[instance.Instance]int{}
@@ -638,6 +639,10 @@ func deviceTaskBalance(s *state.State) {
 			}
 
 			balanceClaim(c, claim, cpus, balanceCPUs, topologyCPUs, load, fixedInstances, maskedInstances)
+			if pool.Name() == placement.CPUPoolDedicated {
+				splits.add(placement.CPUPoolDedicated, cpusByNode(claim.DedicatedCPUs, cpuRows), poolSlots(cpuRows, dbCluster.ResourceTypeCPUDedicated), splitReasonFragmentation)
+			}
+
 			continue
 		}
 
@@ -720,8 +725,15 @@ func deviceTaskBalance(s *state.State) {
 		)
 	})
 
+	sharedSlots := poolSlots(cpuRows, dbCluster.ResourceTypeCPUShared)
 	for _, c := range sharedPins {
-		balanceClaim(c, claims[int64(c.ID())], cpus, balanceCPUs, topologyCPUs, load, fixedInstances, maskedInstances)
+		picks := balanceClaim(c, claims[int64(c.ID())], cpus, balanceCPUs, topologyCPUs, load, fixedInstances, maskedInstances)
+		splits.add(placement.CPUPoolShared, picks, sharedSlots, splitReasonBalance)
+	}
+
+	if restricted {
+		splits.record()
+		recordSharedLoad(load)
 	}
 
 	// Balance things

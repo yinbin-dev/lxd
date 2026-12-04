@@ -993,9 +993,9 @@ func clusterLinkCreatePending(s *state.State, r *http.Request, req api.ClusterLi
 	return response.SyncResponseLocation(true, token, lc.Source)
 }
 
-// clusterLinkListenAddresses returns bootstrap addresses for cluster-link tokens and activation.
+// advertisedListenAddresses returns the addresses a peer should dial to reach this server.
 // Clustered servers advertise their member address, while standalone servers use the HTTPS listener.
-func clusterLinkListenAddresses(clustered bool, httpsAddress string, clusterAddress string) ([]string, error) {
+func advertisedListenAddresses(clustered bool, httpsAddress string, clusterAddress string) ([]string, error) {
 	address := httpsAddress
 	configKey := "core.https_address"
 	if clustered {
@@ -1041,7 +1041,7 @@ func clusterLinkCreateActive(s *state.State, r *http.Request, req api.ClusterLin
 		return response.SmartError(err)
 	}
 
-	listenAddresses, err := clusterLinkListenAddresses(s.ServerClustered, s.LocalConfig.HTTPSAddress(), s.LocalConfig.ClusterAddress())
+	listenAddresses, err := advertisedListenAddresses(s.ServerClustered, s.LocalConfig.HTTPSAddress(), s.LocalConfig.ClusterAddress())
 	if err != nil {
 		return response.SmartError(err)
 	}

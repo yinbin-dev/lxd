@@ -9,7 +9,7 @@ myst:
 
 LXD can manage the DPUs attached to a cluster member.
 Each DPU is recorded as a constituent of type `dpu`, associated with the member that owns it.
-The `lxd-dpu-agent` program runs on the DPU, serves LXD over the DPU's OAM interface, and establishes mutual TLS trust with the owning member.
+The `lxd-dpu-agent` program runs on the DPU, serves LXD on a DPU address that can reach the owning member's cluster address, and establishes mutual TLS trust with the owning member.
 
 Pairing is manual at this stage: the operator requests a join token on the host and gives it to the agent.
 A token is single-use and expires.
@@ -17,13 +17,12 @@ A token is single-use and expires.
 (howto-dpu-agent-prerequisites)=
 ## Prerequisites
 
-- The DPU runs the `lxd-dpu-agent` snap and has an OAM address reachable from its LXD host.
-- The LXD host is reachable from the DPU over OAM on its HTTPS address.
-- The host's `core.https_address` covers its OAM address, so that join tokens include an address on the OAM network.
 - The host is a LXD cluster member.
+- The DPU runs the `lxd-dpu-agent` snap and has an address that can reach the host's cluster address (`cluster.https_address`).
+- The host and the DPU can reach each other on those addresses.
 
-The agent binds only the OAM address that you configure.
-It does not listen on tenant or client networks.
+The agent binds only the address that you configure.
+To keep it off tenant and client networks, configure an address outside them.
 
 (howto-dpu-agent-token)=
 ## Request a join token
@@ -35,13 +34,7 @@ lxc cluster constituent add dpu0
 ```
 
 The command prints a base64-encoded token.
-The token contains the host's network certificate fingerprint and address, the DPU name, an expiry time, and a join secret.
-The addresses in the token are the ones that the host's `core.https_address` covers, so LXD must also listen on the host's OAM address for the token to include it.
-A wildcard address covers every interface:
-
-```bash
-lxc config set core.https_address 0.0.0.0:8443
-```
+The token contains the host's network certificate fingerprint, its cluster address (`cluster.https_address`), the DPU name, an expiry time, and a join secret.
 
 The constituent does not exist in the directory until the agent joins with the token.
 
@@ -50,7 +43,7 @@ The constituent does not exist in the directory until the agent joins with the t
 
 The agent snap runs `lxd-dpu-agent` as a daemon.
 
-Set the OAM address that the agent serves on and reports to LXD, using the address and port that LXD can reach over OAM.
+Set the address that the agent serves on and reports to LXD: the DPU's address on the network of the host's cluster address, and a port.
 Like `lxd init`, the `init` command configures the agent interactively:
 
 ```bash
@@ -67,7 +60,7 @@ EOF
 ```
 
 Only the listen address is needed, so `config.core.https_address` is the only supported preseed field.
-The address must be a literal IP address and port, so the agent binds only the OAM interface.
+The address must be a literal IP address and port, so the agent binds only that interface.
 `init` saves the address as `config.yaml` in the state directory; `join` and the service use it when no `--listen-address` option is given.
 
 The state directory defaults to `/var/snap/lxd-dpu-agent/common`.
@@ -93,9 +86,8 @@ The agent creates its certificate and key together on first use and reuses them 
 ## Join the DPU
 
 Run the join with the token from the host.
-The join command dials only the token's addresses that are in the subnet of its listen address, taken from the local interface that holds that address, and uses the first one that presents the certificate matching the token fingerprint; it presents the agent certificate and saves the association in the state directory.
+The join command connects from its listen address to the token's addresses in order, and uses the first one that presents the certificate matching the token fingerprint; it presents the agent certificate and saves the association in the state directory.
 It also starts a temporary listener so the host can check that the agent answers at the reported address.
-When no token address is in that subnet, the join fails with an error naming the listen address's subnet and the token's addresses instead of dialing the others.
 
 ```bash
 sudo snap run lxd-dpu-agent join <token>
@@ -125,7 +117,7 @@ LXD cannot issue a token for a registered name, and joining under a different na
 
 {ref}`Request a new token <howto-dpu-agent-token>` from the LXD host that will own the DPU.
 If you rotated the host's certificate, request the token after the rotation so it carries the new fingerprint.
-On the DPU, stop the service so `join` can bind the OAM address for the host's check, then join and restart the service:
+On the DPU, stop the service so `join` can bind the agent's address for the host's check, then join and restart the service:
 
 ```bash
 sudo snap stop lxd-dpu-agent
@@ -145,7 +137,7 @@ lxc cluster constituent list
 lxc cluster constituent show dpu0
 ```
 
-The list shows the name, type, OAM address, owning member, and state.
+The list shows the name, type, address, owning member, and state.
 The `show` command displays the configuration and the `trusted` and `reachable` state. REST clients can retrieve the state of one constituent from `/1.0/cluster/constituents/<name>/state`.
 
 - `trusted` becomes true once the TLS identity is active and the host has verified the agent.

@@ -238,7 +238,7 @@ func TestClusterLinkValidateConfig(t *testing.T) {
 	}
 }
 
-func TestClusterLinkListenAddresses(t *testing.T) {
+func TestAdvertisedListenAddresses(t *testing.T) {
 	tests := []struct {
 		name           string
 		clustered      bool
@@ -261,7 +261,7 @@ func TestClusterLinkListenAddresses(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			addresses, err := clusterLinkListenAddresses(tt.clustered, tt.httpsAddress, tt.clusterAddress)
+			addresses, err := advertisedListenAddresses(tt.clustered, tt.httpsAddress, tt.clusterAddress)
 			if tt.wantErr != "" {
 				require.EqualError(t, err, tt.wantErr)
 				assert.True(t, api.StatusErrorCheck(err, http.StatusBadRequest))
@@ -277,7 +277,7 @@ func TestClusterLinkListenAddresses(t *testing.T) {
 		want, err := util.ListenAddresses("0.0.0.0:9443")
 		require.NoError(t, err)
 
-		addresses, err := clusterLinkListenAddresses(false, "0.0.0.0:9443", "192.0.2.1:8443")
+		addresses, err := advertisedListenAddresses(false, "0.0.0.0:9443", "192.0.2.1:8443")
 		require.NoError(t, err)
 		assert.ElementsMatch(t, want, addresses)
 	})

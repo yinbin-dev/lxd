@@ -150,3 +150,55 @@ func TestRejectNewDeviceUnit(t *testing.T) {
 		})
 	}
 }
+
+func TestPoolCoreSchedPolicy(t *testing.T) {
+	tests := []struct {
+		name   string
+		pool   string
+		config map[string]string
+		want   coreSchedPolicy
+	}{
+		{
+			name:   "no pool gets its own cookie",
+			pool:   "",
+			config: map[string]string{"resources.cpu.dedicated.core_scheduling": "false"},
+			want:   coreSchedPolicy{enabled: true},
+		},
+		{
+			name:   "dedicated by default",
+			pool:   "dedicated",
+			config: map[string]string{},
+			want: coreSchedPolicy{
+				enabled:    true,
+				allThreads: true,
+			},
+		},
+		{
+			name:   "dedicated off",
+			pool:   "dedicated",
+			config: map[string]string{"resources.cpu.dedicated.core_scheduling": "false"},
+			want:   coreSchedPolicy{},
+		},
+		{
+			name:   "shared by default",
+			pool:   "shared",
+			config: map[string]string{},
+			want:   coreSchedPolicy{},
+		},
+		{
+			name:   "shared on",
+			pool:   "shared",
+			config: map[string]string{"resources.cpu.shared.core_scheduling": "true"},
+			want: coreSchedPolicy{
+				enabled: true,
+				project: true,
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, poolCoreSchedPolicy(test.pool, test.config))
+		})
+	}
+}

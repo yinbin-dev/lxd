@@ -35,6 +35,7 @@ import (
 	"github.com/canonical/lxd/lxd/locking"
 	"github.com/canonical/lxd/lxd/migration"
 	"github.com/canonical/lxd/lxd/placement"
+	"github.com/canonical/lxd/lxd/placement/inventory"
 	"github.com/canonical/lxd/lxd/project"
 	"github.com/canonical/lxd/lxd/project/limits"
 	"github.com/canonical/lxd/lxd/response"
@@ -1908,6 +1909,69 @@ func (d *common) recordLastState() error {
 
 		return nil
 	})
+}
+
+// coreSchedPolicy is how LXD gives core scheduling cookies to the tasks of an instance.
+type coreSchedPolicy struct {
+	enabled    bool // The instance gets a core scheduling cookie.
+	project    bool // The instance shares one cookie with the other instances of its project in the same CPU pool.
+	allThreads bool // All threads of a VM get the cookie, not only its vCPU threads.
+}
+
+// coreScheduling returns the core scheduling policy of the CPU pool of the instance, from the member config. An
+// instance without a CPU pool gets its own cookie.
+func (d *common) coreScheduling() (coreSchedPolicy, error) {
+	if !d.state.OS.CoreScheduling.Load() {
+		return coreSchedPolicy{}, nil
+	}
+
+	if !features.IsEnabled(features.CapabilityPlacement) {
+		return coreSchedPolicy{enabled: true}, nil
+	}
+
+	var claim dbCluster.InstanceClaim
+	var config map[string]string
+	err := d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+		member, err := tx.GetNodeByID(ctx, tx.GetNodeID())
+		if err != nil {
+			return err
+		}
+
+		config = member.Config
+		claim, err = dbCluster.GetInstanceClaim(ctx, tx.Tx(), tx.GetNodeID(), int64(d.id))
+		return err
+	})
+	if err != nil {
+		return coreSchedPolicy{}, fmt.Errorf("Failed reading the core scheduling policy: %w", err)
+	}
+
+	poolName := ""
+	pool := placement.PoolOf(claim)
+	if pool != nil {
+		poolName = pool.Name()
+	}
+
+	return poolCoreSchedPolicy(poolName, config), nil
+}
+
+// poolCoreSchedPolicy returns the core scheduling policy of the CPU pool named pool, from the member config. An
+// instance without a pool gets its own cookie.
+func poolCoreSchedPolicy(pool string, config map[string]string) coreSchedPolicy {
+	if pool == "" {
+		return coreSchedPolicy{enabled: true}
+	}
+
+	if !inventory.CoreScheduling(config, pool) {
+		return coreSchedPolicy{}
+	}
+
+	shared := pool == placement.CPUPoolShared
+
+	return coreSchedPolicy{
+		enabled:    true,
+		project:    shared,
+		allThreads: !shared,
+	}
 }
 
 func (d *common) setCoreSched(pids []int) error {

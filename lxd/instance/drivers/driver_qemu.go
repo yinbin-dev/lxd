@@ -6713,7 +6713,7 @@ func (d *qemu) Update(ctx context.Context, args db.InstanceArgs, actionType inst
 
 				// If the key is being unset, set it to default value.
 				if value == "" {
-					value = "1"
+					value = instancetype.DefaultVMCPULimit()
 				}
 
 				limit, err := strconv.Atoi(value)
@@ -9600,7 +9600,7 @@ func (d *qemu) cpuTopology(limit string) (*cpuTopology, error) {
 
 	// Set default to 1 vCPU.
 	if limit == "" {
-		limit = "1"
+		limit = instancetype.DefaultVMCPULimit()
 	}
 
 	// Check if pinned or floating.

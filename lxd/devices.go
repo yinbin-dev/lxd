@@ -578,7 +578,7 @@ func deviceTaskBalance(s *state.State) {
 			// For VMs empty limits.cpu means 1,
 			// but for containers it means "unlimited"
 			if c.Type() == instancetype.VM {
-				cpulimit = "1"
+				cpulimit = instancetype.DefaultVMCPULimit()
 			} else {
 				cpulimit = strconv.Itoa(len(balanceCPUs))
 			}

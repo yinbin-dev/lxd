@@ -3,7 +3,7 @@ name: DPU agent snap
 on:
   push:
     branches:
-      - feat/dpu-agent
+      - staging
     paths:
       - '.github/workflows/dpu-agent-snap.yml'
       - 'lxd-dpu-agent/**'
@@ -14,7 +14,7 @@ on:
       - 'go.sum'
   pull_request:
     branches:
-      - feat/dpu-agent
+      - staging
     paths:
       - '.github/workflows/dpu-agent-snap.yml'
       - 'lxd-dpu-agent/**'

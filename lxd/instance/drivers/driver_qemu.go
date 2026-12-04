@@ -64,6 +64,7 @@ import (
 	"github.com/canonical/lxd/lxd/migration"
 	"github.com/canonical/lxd/lxd/network"
 	"github.com/canonical/lxd/lxd/operations"
+	"github.com/canonical/lxd/lxd/placement"
 	"github.com/canonical/lxd/lxd/project"
 	"github.com/canonical/lxd/lxd/resources"
 	"github.com/canonical/lxd/lxd/response"
@@ -2052,7 +2053,7 @@ func (d *qemu) start(ctx context.Context, stateful bool, op *operationlock.Insta
 			return err
 		}
 
-		err = d.setCoreSched(pids)
+		err = d.applyCoreScheduling(pids)
 		if err != nil {
 			err = fmt.Errorf("Failed allocating new core scheduling domain for vCPU threads: %w", err)
 			op.Done(err)
@@ -10520,7 +10521,7 @@ func (d *qemu) setCPUs(count int) error {
 	}
 
 	// actualize core scheduling data
-	err = d.setCoreSched(pids)
+	err = d.applyCoreScheduling(pids)
 	if err != nil {
 		return fmt.Errorf("Failed allocating new core scheduling domain for vCPU threads: %w", err)
 	}
@@ -10528,6 +10529,114 @@ func (d *qemu) setCPUs(count int) error {
 	revert.Success()
 
 	return nil
+}
+
+// applyCoreScheduling gives the vCPU threads in vcpuPIDs the core scheduling cookie that the CPU pool of the VM sets.
+// In the dedicated pool, all threads of QEMU share the cookie of the vCPU threads. In the shared pool, the vCPU threads
+// share the cookie of the other VMs of the project in that pool.
+func (d *qemu) applyCoreScheduling(vcpuPIDs []int) error {
+	policy, err := d.coreScheduling()
+	if err != nil {
+		return err
+	}
+
+	if !policy.enabled {
+		return nil
+	}
+
+	pids := vcpuPIDs
+	if policy.allThreads {
+		pids, err = processThreads(d.InitPID())
+		if err != nil {
+			return err
+		}
+	}
+
+	source := 0
+	if policy.project {
+		source, err = d.projectCoreSchedSource()
+		if err != nil {
+			return err
+		}
+	}
+
+	return d.setCoreSched(pids, source)
+}
+
+// projectCoreSchedSource returns a thread with a core scheduling cookie of a different running VM of the project in
+// the shared pool of this member, and 0 when no such thread exists.
+func (d *qemu) projectCoreSchedSource() (int, error) {
+	var claims map[int64]dbCluster.InstanceClaim
+	err := d.state.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
+		var err error
+		claims, err = dbCluster.GetNodeInstanceClaims(ctx, tx.Tx(), tx.GetNodeID())
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("Failed reading the capability claims: %w", err)
+	}
+
+	vms, err := instance.LoadNodeAll(d.state, instancetype.VM)
+	if err != nil {
+		return 0, fmt.Errorf("Failed loading the VMs of the member: %w", err)
+	}
+
+	for _, vm := range vms {
+		if vm.ID() == d.id || vm.Project().Name != d.project.Name {
+			continue
+		}
+
+		pool := placement.PoolOf(claims[int64(vm.ID())])
+		if pool == nil || pool.Name() != placement.CPUPoolShared || vm.InitPID() <= 0 {
+			continue
+		}
+
+		// A thread that exits after the list keeps no cookie, and the next thread is the source.
+		tids, err := processThreads(vm.InitPID())
+		if err != nil {
+			continue
+		}
+
+		for _, tid := range tids {
+			if coreSchedCookie(tid) != 0 {
+				return tid, nil
+			}
+		}
+	}
+
+	return 0, nil
+}
+
+// processThreads returns the thread IDs of the process pid.
+func processThreads(pid int) ([]int, error) {
+	tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+	if err != nil {
+		return nil, fmt.Errorf("Failed listing the threads of process %d: %w", pid, err)
+	}
+
+	tids := make([]int, 0, len(tasks))
+	for _, task := range tasks {
+		tid, err := strconv.Atoi(task.Name())
+		if err != nil {
+			continue
+		}
+
+		tids = append(tids, tid)
+	}
+
+	return tids, nil
+}
+
+// coreSchedCookie returns the core scheduling cookie of the thread tid, and 0 when the thread has no cookie or LXD
+// cannot read it.
+func coreSchedCookie(tid int) uint64 {
+	var cookie uint64
+	err := unix.Prctl(unix.PR_SCHED_CORE, unix.PR_SCHED_CORE_GET, uintptr(tid), unix.PR_SCHED_CORE_SCOPE_THREAD, uintptr(unsafe.Pointer(&cookie)))
+	if err != nil {
+		return 0
+	}
+
+	return cookie
 }
 
 func (d *qemu) architectureSupportsCPUHotplug() bool {

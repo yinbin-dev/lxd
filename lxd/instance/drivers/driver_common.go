@@ -1974,13 +1974,19 @@ func poolCoreSchedPolicy(pool string, config map[string]string) coreSchedPolicy 
 	}
 }
 
-func (d *common) setCoreSched(pids []int) error {
+// setCoreSched gives the tasks in pids one core scheduling cookie: the cookie of the task source when source is more
+// than 0 and has a cookie, and a new cookie if not.
+func (d *common) setCoreSched(pids []int, source int) error {
 	if !d.state.OS.CoreScheduling.Load() {
 		return nil
 	}
 
 	args := []string{
 		"forkcoresched",
+	}
+
+	if source > 0 {
+		args = append(args, "--share-from="+strconv.Itoa(source))
 	}
 
 	for _, pid := range pids {

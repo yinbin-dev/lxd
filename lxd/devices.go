@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -439,13 +440,14 @@ func getCPULists() (cpus []int64, isolCPUs []int64, err error) {
 	return cpus, isolCPUs, nil
 }
 
-// getNumaNodeToCPUMap returns map of NUMA node to CPU threads IDs.
-func getNumaNodeToCPUMap() (numaNodeToCPU map[int64][]int64, err error) {
+// getNumaNodeToCPUMap returns map of NUMA node to CPU threads IDs, and the CPU thread IDs in the order of the CPU
+// topology.
+func getNumaNodeToCPUMap() (numaNodeToCPU map[int64][]int64, topologyCPUs []int64, err error) {
 	// Get CPU topology.
 	cpusTopology, err := resources.GetCPU()
 	if err != nil {
 		logger.Error("Cannot load system CPUs information", logger.Ctx{"err": err})
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Build a map of NUMA node to CPU threads.
@@ -454,11 +456,12 @@ func getNumaNodeToCPUMap() (numaNodeToCPU map[int64][]int64, err error) {
 		for _, core := range cpu.Cores {
 			for _, thread := range core.Threads {
 				numaNodeToCPU[int64(thread.NUMANode)] = append(numaNodeToCPU[int64(thread.NUMANode)], thread.ID)
+				topologyCPUs = append(topologyCPUs, thread.ID)
 			}
 		}
 	}
 
-	return numaNodeToCPU, err
+	return numaNodeToCPU, topologyCPUs, err
 }
 
 func makeCPUUsageMap(cpus, isolCPUs []int64) map[int64]deviceTaskCPU {
@@ -539,26 +542,42 @@ func deviceTaskBalance(s *state.State) {
 	balanceCPUs := cpus
 	restricted := false
 	claims := map[int64]dbCluster.InstanceClaim{}
+	var cpuRows []dbCluster.CPURow
 	if features.IsEnabled(features.CapabilityPlacement) {
-		pools, err := localCPUPools(context.TODO(), s)
-		if err != nil {
-			logger.Error("Failed reading the CPU pools", logger.Ctx{"err": err})
-			return
-		}
-
-		if len(pools[dbCluster.ResourceTypeCPUShared]) > 0 {
-			balanceCPUs = intersectCPUs(cpus, pools[dbCluster.ResourceTypeCPUShared])
-			restricted = true
-		}
-
-		// One read gives the claims of all instances of this member.
+		// One read gives the claims of all instances of this member, and one the pool and the cache domains of each CPU.
+		pools := map[dbCluster.ResourceType][]int64{}
 		err = s.DB.Cluster.Transaction(context.TODO(), func(ctx context.Context, tx *db.ClusterTx) error {
 			claims, err = dbCluster.GetNodeInstanceClaims(ctx, tx.Tx(), tx.GetNodeID())
-			return err
+			if err != nil {
+				return err
+			}
+
+			rows, err := dbCluster.GetNodeCPUs(ctx, tx.Tx(), tx.GetNodeID())
+			if err != nil {
+				return err
+			}
+
+			for _, row := range rows {
+				pools[row.Pool] = append(pools[row.Pool], row.CPU)
+			}
+
+			cpuRows = rows
+
+			return nil
 		})
 		if err != nil {
 			logger.Error("Failed reading the CPU claims", logger.Ctx{"err": err})
 			return
+		}
+
+		// A classified member balances only on its shared pool, also when that pool is empty. Thus, the balancer
+		// never gives out the dedicated, reserved, or excluded CPUs.
+		if len(pools) > 0 {
+			balanceCPUs = intersectCPUs(cpus, pools[dbCluster.ResourceTypeCPUShared])
+			restricted = true
+			if len(balanceCPUs) == 0 {
+				logger.Warn("The member has no shared CPUs, so the balancer does not move instances without a CPU claim")
+			}
 		}
 	}
 
@@ -569,14 +588,18 @@ func deviceTaskBalance(s *state.State) {
 		return
 	}
 
-	numaNodeToCPU, err := getNumaNodeToCPUMap()
+	numaNodeToCPU, topologyCPUs, err := getNumaNodeToCPUMap()
 	if err != nil {
 		return
 	}
 
+	// The load of each shared CPU.
+	load := newSharedLoad(balanceCPUs, numaNodeToCPU, cpuRows)
+
 	fixedInstances := map[int64][]instance.Instance{}
 	balancedInstances := map[instance.Instance]int{}
 	maskedInstances := map[instance.Instance][]string{}
+	var sharedPins []instance.Instance
 	for _, c := range instances {
 		conf := c.ExpandedConfig()
 		cpuNodes := conf["limits.cpu.nodes"]
@@ -605,7 +628,21 @@ func deviceTaskBalance(s *state.State) {
 				continue
 			}
 
-			balanceClaim(c, claim, cpus, balanceCPUs, numaNodeToCPU, fixedInstances, maskedInstances)
+			load.addClaim(claim)
+
+			// The shared claims with pins come after all fixed pins and masks.
+			pool := placement.PoolOf(claim)
+			if pool.Name() == placement.CPUPoolShared && !sharedMask(c) {
+				sharedPins = append(sharedPins, c)
+				continue
+			}
+
+			balanceClaim(c, claim, cpus, balanceCPUs, topologyCPUs, load, fixedInstances, maskedInstances)
+			continue
+		}
+
+		// An empty shared pool has no CPUs to give to an instance without a claim.
+		if restricted && len(balanceCPUs) == 0 && validate.IsStaticCPUPinning(cpulimit) != nil {
 			continue
 		}
 
@@ -617,7 +654,9 @@ func deviceTaskBalance(s *state.State) {
 			// A VM without a pin runs on the CPUs that the balancer gives out, with one wide mask for each vCPU.
 			count, err := strconv.Atoi(cpulimit)
 			if restricted && err == nil && c.InitPID() > 0 {
-				maskedInstances[c] = wideCPUMask(numaPool(numaCpus, balanceCPUs, restricted), count)
+				mask := numaPool(numaCpus, balanceCPUs, restricted)
+				load.addMask(mask, count)
+				maskedInstances[c] = wideCPUMask(mask, count)
 			}
 
 			continue
@@ -666,6 +705,25 @@ func deviceTaskBalance(s *state.State) {
 		}
 	}
 
+	// The fixed pins come first in the load of the shared CPUs. Then the shared claims with pins take their CPUs, the
+	// most CPUs first, then the lowest instance ID. A large instance needs the most CPUs with room in one domain.
+	for cpu, pinned := range fixedInstances {
+		for range pinned {
+			load.addPin(cpu)
+		}
+	}
+
+	slices.SortFunc(sharedPins, func(a instance.Instance, b instance.Instance) int {
+		return cmp.Or(
+			cmp.Compare(claimedSharedCPUs(claims[int64(b.ID())]), claimedSharedCPUs(claims[int64(a.ID())])),
+			cmp.Compare(a.ID(), b.ID()),
+		)
+	})
+
+	for _, c := range sharedPins {
+		balanceClaim(c, claims[int64(c.ID())], cpus, balanceCPUs, topologyCPUs, load, fixedInstances, maskedInstances)
+	}
+
 	// Balance things
 	pinning := instanceCPUPinningMap{}
 	usage := makeCPUUsageMap(cpus, isolCPUs)
@@ -705,7 +763,7 @@ func deviceTaskBalance(s *state.State) {
 		}
 	}
 
-	// Set the wide masks of the VMs without a pin.
+	// Set the wide masks of the VMs without a pin, and the ordered pins of the VMs with a claim.
 	for inst, set := range maskedInstances {
 		err = inst.SetAffinity(set)
 		if err != nil {
@@ -713,8 +771,13 @@ func deviceTaskBalance(s *state.State) {
 		}
 	}
 
-	// Set the new pinning
+	// Set the new pinning. The pinning of a VM with a claim only counts the load of its CPUs.
 	for inst, set := range pinning {
+		_, masked := maskedInstances[inst]
+		if masked {
+			continue
+		}
+
 		err = inst.SetAffinity(set)
 		if err != nil {
 			logger.Error("Error setting CPU affinity for the instance", logger.Ctx{"project": inst.Project().Name, "instance": inst.Name(), "err": err})
@@ -723,33 +786,80 @@ func deviceTaskBalance(s *state.State) {
 }
 
 // balanceClaim adds the CPUs of the claim of inst to the pinning of the balancer. Dedicated CPUs are a fixed pin.
-// A shared claim takes the CPUs with the least load from the shared CPUs of each claimed NUMA node, as many as the
-// claim holds on that node. A VM without a pin gets one wide mask on the shared CPUs of the claimed nodes.
-func balanceClaim(inst instance.Instance, claim dbCluster.InstanceClaim, cpus []int64, balanceCPUs []int64, numaNodeToCPU map[int64][]int64, fixedInstances map[int64][]instance.Instance, maskedInstances map[instance.Instance][]string) {
+// A VM without a pin gets one wide mask on the shared CPUs of each claimed NUMA node, in the order of the claim. A
+// shared claim with pins takes, on each claimed node, as many CPUs as the claim holds there with load.pick, and a VM
+// repeats them for its vCPUs. A pinned VM gets its pins in maskedInstances in the vCPU order of its start: dedicated
+// CPUs in the order of topologyCPUs, and shared CPUs in the order of the claim. balanceClaim returns the CPUs that a
+// shared claim with pins takes on each node.
+func balanceClaim(inst instance.Instance, claim dbCluster.InstanceClaim, cpus []int64, balanceCPUs []int64, topologyCPUs []int64, load *sharedLoad, fixedInstances map[int64][]instance.Instance, maskedInstances map[instance.Instance][]string) map[int64][]int64 {
 	pool := placement.PoolOf(claim)
 	if pool != nil && pool.Name() == placement.CPUPoolDedicated {
 		fillFixedInstances(fixedInstances, inst, cpus, claim.DedicatedCPUs, len(claim.DedicatedCPUs), false)
-		return
-	}
-
-	conf := inst.ExpandedConfig()
-	unpinnedVM := inst.Type() == instancetype.VM && conf["limits.cpu.pin_strategy"] != "auto"
-
-	var total int64
-	var claimedShared []int64
-	for _, shared := range claim.SharedCPUs {
-		nodeShared := intersectCPUs(numaNodeToCPU[shared.NUMANode], balanceCPUs)
-		claimedShared = append(claimedShared, nodeShared...)
-		total += shared.Count
-
-		if !unpinnedVM {
-			fillFixedInstances(fixedInstances, inst, balanceCPUs, nodeShared, int(shared.Count), true)
+		if inst.Type() == instancetype.VM {
+			maskedInstances[inst] = vcpuPins(intersectCPUs(topologyCPUs, claim.DedicatedCPUs))
 		}
+
+		return nil
 	}
 
-	if unpinnedVM {
-		maskedInstances[inst] = wideCPUMask(claimedShared, int(total))
+	if sharedMask(inst) {
+		var claimedShared []int64
+		for _, shared := range claim.SharedCPUs {
+			claimedShared = append(claimedShared, load.nodeCPUs[shared.NUMANode]...)
+		}
+
+		var set []string
+		for _, shared := range claim.SharedCPUs {
+			mask := load.nodeCPUs[shared.NUMANode]
+			if len(mask) == 0 {
+				mask = claimedShared
+			}
+
+			load.addMask(mask, int(shared.Count))
+			set = append(set, wideCPUMask(mask, int(shared.Count))...)
+		}
+
+		maskedInstances[inst] = set
+		return nil
 	}
+
+	picks := map[int64][]int64{}
+	var pins []int64
+	for _, shared := range claim.SharedCPUs {
+		nodePicks := load.pick(shared.NUMANode, int(shared.Count))
+		picks[shared.NUMANode] = nodePicks
+
+		// A VM needs one pin for each vCPU thread, also when the node has fewer CPUs with room than vCPUs.
+		count := len(nodePicks)
+		if inst.Type() == instancetype.VM {
+			count = int(shared.Count)
+		}
+
+		nodePins := load.pins(nodePicks, count)
+		fillFixedInstances(fixedInstances, inst, balanceCPUs, nodePins, len(nodePins), false)
+		pins = append(pins, nodePins...)
+	}
+
+	if inst.Type() == instancetype.VM {
+		maskedInstances[inst] = vcpuPins(pins)
+	}
+
+	return picks
+}
+
+// sharedMask reports whether inst is a VM without a pin, which gets a mask on the shared CPUs of each claimed node.
+func sharedMask(inst instance.Instance) bool {
+	return inst.Type() == instancetype.VM && inst.ExpandedConfig()["limits.cpu.pin_strategy"] != "auto"
+}
+
+// vcpuPins returns one CPU list for each vCPU thread: the CPU at the same index in cpus.
+func vcpuPins(cpus []int64) []string {
+	set := make([]string, 0, len(cpus))
+	for _, cpu := range cpus {
+		set = append(set, strconv.FormatInt(cpu, 10))
+	}
+
+	return set
 }
 
 // wideCPUMask returns count copies of the CPU list of cpus, one for each vCPU thread.

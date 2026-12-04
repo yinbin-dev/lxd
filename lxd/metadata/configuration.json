@@ -4,6 +4,61 @@
 			"cluster": {
 				"keys": [
 					{
+						"resources.cpu.dedicated": {
+							"defaultdesc": "`50`",
+							"longdesc": "The target percentage of the CPUs that are not excluded or reserved, for the dedicated pool.",
+							"shortdesc": "Target size of the dedicated CPU pool",
+							"type": "integer"
+						}
+					},
+					{
+						"resources.cpu.dedicated.core_scheduling": {
+							"defaultdesc": "`true`",
+							"longdesc": "Whether instances in the dedicated pool get core scheduling. Each instance gets its own cookie, and all\nQEMU threads of a VM share the cookie of its vCPU threads. A change applies at the next start of an instance.",
+							"shortdesc": "Core scheduling in the dedicated CPU pool",
+							"type": "bool"
+						}
+					},
+					{
+						"resources.cpu.dedicated.reserve": {
+							"defaultdesc": "`50`",
+							"longdesc": "The percentage of the dedicated pool that LXD keeps for `limits.cpu.pool=dedicated` requests.",
+							"shortdesc": "Part of the dedicated pool kept for dedicated requests",
+							"type": "integer"
+						}
+					},
+					{
+						"resources.cpu.exclude": {
+							"longdesc": "A comma-separated list of CPU IDs that LXD does not use. Each ID is listed separately.",
+							"shortdesc": "CPUs that LXD does not use on this member",
+							"type": "string"
+						}
+					},
+					{
+						"resources.cpu.shared": {
+							"defaultdesc": "`50`",
+							"longdesc": "The target percentage of the CPUs that are not excluded or reserved, for the shared pool.",
+							"shortdesc": "Target size of the shared CPU pool",
+							"type": "integer"
+						}
+					},
+					{
+						"resources.cpu.shared.core_scheduling": {
+							"defaultdesc": "`false`",
+							"longdesc": "Whether instances in the shared pool get core scheduling. The VMs of one project share one cookie, and\neach container gets its own cookie. A change applies at the next start of an instance.",
+							"shortdesc": "Core scheduling in the shared CPU pool",
+							"type": "bool"
+						}
+					},
+					{
+						"resources.cpu.shared.overcommit": {
+							"defaultdesc": "`1`",
+							"longdesc": "The average number of assignments for each shared CPU, with a maximum of two decimal places.",
+							"shortdesc": "Overcommit of the shared CPU pool",
+							"type": "string"
+						}
+					},
+					{
 						"scheduler.instance": {
 							"defaultdesc": "`all`",
 							"longdesc": "Possible values are `all`, `manual`, and `group`. See\n{ref}`clustering-instance-placement` for more information.",
@@ -419,6 +474,14 @@
 						}
 					},
 					{
+						"required": {
+							"defaultdesc": "`true`",
+							"longdesc": "Whether the instance must have the GPU. With `false`, placement puts the instance on a member without a\nfree GPU when no member has one, and LXD does not attach the device. Requires the `capability_placement`\nfeature preview.",
+							"shortdesc": "Whether the GPU is required",
+							"type": "bool"
+						}
+					},
+					{
 						"user.*": {
 							"longdesc": "",
 							"required": "no",
@@ -479,6 +542,14 @@
 						}
 					},
 					{
+						"required": {
+							"defaultdesc": "`true`",
+							"longdesc": "Whether the instance must have the GPU. With `false`, placement puts the instance on a member without a\nfree GPU when no member has one, and LXD does not attach the device. Requires the `capability_placement`\nfeature preview.",
+							"shortdesc": "Whether the GPU is required",
+							"type": "bool"
+						}
+					},
+					{
 						"uid": {
 							"condition": "container",
 							"defaultdesc": "`0`",
@@ -527,6 +598,14 @@
 							"longdesc": "",
 							"shortdesc": "Product ID of the parent GPU device",
 							"type": "string"
+						}
+					},
+					{
+						"required": {
+							"defaultdesc": "`true`",
+							"longdesc": "Whether the instance must have the GPU. With `false`, placement puts the instance on a member without a\nfree GPU when no member has one, and LXD does not attach the device. Requires the `capability_placement`\nfeature preview.",
+							"shortdesc": "Whether the GPU is required",
+							"type": "bool"
 						}
 					},
 					{
@@ -1133,6 +1212,14 @@
 							"required": "yes",
 							"shortdesc": "Managed network to link the device to",
 							"type": "string"
+						}
+					},
+					{
+						"required": {
+							"defaultdesc": "`true`",
+							"longdesc": "Whether the instance must have an accelerated VF when {config:option}`device-nic-ovn-device-conf:acceleration`\nis `sriov` or `vdpa`. With `false`, the device starts without acceleration when placement finds no free VF.\nRequires the `capability_placement` feature preview.",
+							"shortdesc": "Whether the accelerated VF is required",
+							"type": "bool"
 						}
 					},
 					{
@@ -2534,9 +2621,9 @@
 				"keys": [
 					{
 						"limits.cpu": {
-							"defaultdesc": "1 (VMs)",
+							"defaultdesc": "1 (VMs), 2 (VMs with the `capability_placement` feature preview)",
 							"liveupdate": "yes",
-							"longdesc": "A number or a specific range of CPUs to expose to the instance.\n\nSee {ref}`instance-options-limits-cpu` for more information.",
+							"longdesc": "A number or a specific range of CPUs to expose to the instance.\n\nWith the `capability_placement` feature preview, a number must be even.\n\nSee {ref}`instance-options-limits-cpu` for more information.",
 							"shortdesc": "Which CPUs to expose to the instance",
 							"type": "string"
 						}
@@ -2566,6 +2653,15 @@
 							"liveupdate": "no",
 							"longdesc": "Specify the strategy for VM CPU auto pinning.\nPossible values: `none` (disables CPU auto pinning) and `auto` (enables CPU auto pinning).\n\nSee {ref}`instance-options-limits-cpu-vm` for more information.",
 							"shortdesc": "VM CPU auto pinning strategy",
+							"type": "string"
+						}
+					},
+					{
+						"limits.cpu.pool": {
+							"defaultdesc": "`shared`",
+							"liveupdate": "yes",
+							"longdesc": "The CPU pool of the member that supplies the CPUs of the instance: `shared`, `dedicated`, or\n`prefer_dedicated`. `dedicated` gives CPUs that no other instance uses. `prefer_dedicated` gives dedicated\nCPUs when a member has them above its reserve, and shared CPUs if not. The key applies only when\n{config:option}`instance-resource-limits:limits.cpu` is a CPU count. Requires the `capability_placement`\nfeature preview.",
+							"shortdesc": "CPU pool of the instance CPUs",
 							"type": "string"
 						}
 					},
@@ -3196,6 +3292,13 @@
 							"longdesc": "The original VLAN used when moving a VF into an instance.",
 							"shortdesc": "SR-IOV virtual function original VLAN",
 							"type": "string"
+						}
+					},
+					{
+						"volatile.\u003cname\u003e.unmet": {
+							"longdesc": "Set to `true` when placement found no unit for a preferred `gpu` device or accelerated `nic` device.\nThe instance then runs without the device or without its acceleration.",
+							"shortdesc": "Whether a preferred device got no unit",
+							"type": "bool"
 						}
 					},
 					{
@@ -6001,11 +6104,38 @@
 						}
 					},
 					{
+						"instances.placement.claim.expiry": {
+							"defaultdesc": "`24H`",
+							"longdesc": "The time for which a stopped instance keeps its capability claim on its member. A start in that time uses the\nheld units. After that time, the member releases the claim, and the next start claims again on the same\nmember. Specify an expression like `30M`, `24H` or `7d`. The value `0` releases the claim when the instance\nstops. Requires the `capability_placement` feature preview.",
+							"scope": "global",
+							"shortdesc": "Time for which a stopped instance keeps its claim",
+							"type": "string"
+						}
+					},
+					{
 						"instances.placement.failure_domain.exclude": {
 							"longdesc": "Comma-separated list of failure domain names to exclude from placement group scheduling.\nUnset means nothing is excluded — every known failure domain (one ever assigned to any\ncluster member) is eligible. Excluding a domain is the incident-response lever for\nkeeping all placement groups away from a domain undergoing an outage at once; every name\nmust already be a known failure domain, or the update is rejected.",
 							"scope": "global",
 							"shortdesc": "Failure domains excluded from placement",
 							"type": "string"
+						}
+					},
+					{
+						"instances.placement.gpu.reserve": {
+							"defaultdesc": "`50`",
+							"longdesc": "The percentage of the GPU units of each resource type and model in the cluster that LXD keeps for required\n`gpu` devices. A preferred `gpu` device gets a unit only when the free part stays at this value or more\nafter the claim. Requires the `capability_placement` feature preview.",
+							"scope": "global",
+							"shortdesc": "GPU units kept for required devices",
+							"type": "integer"
+						}
+					},
+					{
+						"instances.placement.nic.acceleration.reserve": {
+							"defaultdesc": "`50`",
+							"longdesc": "The percentage of the accelerated NIC VFs in the cluster that LXD keeps for required `nic` devices.\nRequires the `capability_placement` feature preview.",
+							"scope": "global",
+							"shortdesc": "Accelerated NIC VFs kept for required devices",
+							"type": "integer"
 						}
 					},
 					{

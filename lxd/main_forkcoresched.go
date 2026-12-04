@@ -23,6 +23,7 @@ package main
 void forkcoresched(void)
 {
 	char *cur = NULL;
+	pid_t source = 0;
 	int ret;
 	__u64 cookie;
 
@@ -37,9 +38,20 @@ void forkcoresched(void)
 	     strcmp(cur, "--version") == 0 || strcmp(cur, "-h") == 0))
 		_exit(EXIT_SUCCESS);
 
-	ret = core_scheduling_cookie_create_thread(0);
-	if (ret)
-		_exit(EXIT_FAILURE);
+	// Take the cookie of the source thread. Create a new cookie when the source has none.
+	if (strncmp(cur, "--share-from=", 13) == 0) {
+		source = atoi(cur + 13);
+		cur = advance_arg(false);
+		if (cur == NULL)
+			_exit(EXIT_FAILURE);
+	}
+
+	if (source <= 0 || core_scheduling_cookie_share_with(source) ||
+	    !core_scheduling_cookie_valid(core_scheduling_cookie_get(0))) {
+		ret = core_scheduling_cookie_create_thread(0);
+		if (ret)
+			_exit(EXIT_FAILURE);
+	}
 
 	cookie = core_scheduling_cookie_get(0);
 	if (!core_scheduling_cookie_valid(cookie))
@@ -76,13 +88,13 @@ type cmdForkcoresched struct {
 func (c *cmdForkcoresched) command() *cobra.Command {
 	// Main subcommand
 	cmd := &cobra.Command{}
-	cmd.Use = "forkcoresched <PID> [...]"
-	cmd.Short = "Create new core scheduling domain"
+	cmd.Use = "forkcoresched [--share-from=<PID>] <PID> [...]"
+	cmd.Short = "Move processes into a core scheduling domain"
 	cmd.Long = `Description:
-  Create new core scheduling domain
+  Move processes into a core scheduling domain
 
   This command is used to move a set of processes into a new core scheduling
-  domain.
+  domain, or into the domain of the --share-from process when it has one.
 `
 	cmd.RunE = c.run
 	cmd.Hidden = true

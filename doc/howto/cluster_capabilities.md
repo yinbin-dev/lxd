@@ -45,6 +45,23 @@ A change to these keys applies only to an evacuated member, at its next daemon s
 `resources.cpu.dedicated.reserve` (default `50`) keeps a part of the dedicated pool for `limits.cpu.pool=dedicated` requests.
 A change to this key applies from the next placement.
 
+## Set core scheduling
+
+Core scheduling lets the two threads of a core run the tasks of only one instance at the same time.
+It prevents attacks between instances through the parts that the two threads of a core share, but a thread can stay idle.
+Each CPU pool of a member has its own setting:
+
+`resources.cpu.dedicated.core_scheduling` (default `true`)
+: Each instance in the dedicated pool gets its own cookie. All QEMU threads of a virtual machine share the cookie of its vCPUs.
+
+`resources.cpu.shared.core_scheduling` (default `false`)
+: The virtual machines of one project in the shared pool share one cookie. Each container gets its own cookie.
+
+When the instances of tenants that do not trust each other use the shared pool, set `resources.cpu.shared.core_scheduling=true` or disable SMT on the host.
+A change applies at the next start of an instance:
+
+    lxc cluster set <member> resources.cpu.shared.core_scheduling=true
+
 ## Request dedicated CPUs
 
 Set `limits.cpu` to a CPU count and `limits.cpu.pool` to a pool:

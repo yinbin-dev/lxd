@@ -6,7 +6,18 @@ import (
 
 	deviceConfig "github.com/canonical/lxd/lxd/device/config"
 	"github.com/canonical/lxd/shared/api"
+	"github.com/canonical/lxd/shared/features"
 )
+
+// DefaultVMCPULimit returns the limits.cpu of a VM without the key: "2" with the capability_placement feature preview,
+// because a CPU count must then be even, and "1" if not.
+func DefaultVMCPULimit() string {
+	if features.IsEnabled(features.CapabilityPlacement) {
+		return "2"
+	}
+
+	return "1"
+}
 
 // ExpandInstanceConfig expands the given instance config with the config values of the given profiles.
 func ExpandInstanceConfig(globalConfig map[string]string, config map[string]string, profiles []api.Profile) map[string]string {

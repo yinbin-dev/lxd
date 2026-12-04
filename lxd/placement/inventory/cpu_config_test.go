@@ -112,3 +112,61 @@ func TestParseCPUPoolConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestCoreScheduling(t *testing.T) {
+	tests := []struct {
+		name   string
+		config map[string]string
+		pool   string
+		want   bool
+	}{
+		{
+			name:   "dedicated default",
+			config: map[string]string{},
+			pool:   "dedicated",
+			want:   true,
+		},
+		{
+			name:   "dedicated off",
+			config: map[string]string{"resources.cpu.dedicated.core_scheduling": "false"},
+			pool:   "dedicated",
+			want:   false,
+		},
+		{
+			name:   "dedicated on",
+			config: map[string]string{"resources.cpu.dedicated.core_scheduling": "true"},
+			pool:   "dedicated",
+			want:   true,
+		},
+		{
+			name:   "shared default",
+			config: map[string]string{},
+			pool:   "shared",
+			want:   false,
+		},
+		{
+			name:   "shared on",
+			config: map[string]string{"resources.cpu.shared.core_scheduling": "true"},
+			pool:   "shared",
+			want:   true,
+		},
+		{
+			name:   "shared off",
+			config: map[string]string{"resources.cpu.shared.core_scheduling": "false"},
+			pool:   "shared",
+			want:   false,
+		},
+		{
+			name:   "shared ignores the dedicated key",
+			config: map[string]string{"resources.cpu.dedicated.core_scheduling": "true"},
+			pool:   "shared",
+			want:   false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, CoreScheduling(test.config, test.pool))
+		})
+	}
+}

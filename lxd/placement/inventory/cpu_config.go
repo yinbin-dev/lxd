@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/canonical/lxd/lxd/placement/internal/models"
+	"github.com/canonical/lxd/shared"
 )
 
 // CPUPoolConfig is the CPU pool configuration of a cluster member, from its resources.cpu.* keys.
@@ -112,4 +115,15 @@ func ParseCPUPoolConfig(config map[string]string) (CPUPoolConfig, error) {
 	}
 
 	return pools, nil
+}
+
+// CoreScheduling returns whether the member config turns on core scheduling for the instances in the CPU pool named
+// pool. Core scheduling is on by default in the dedicated pool, and off by default in the shared pool.
+func CoreScheduling(config map[string]string, pool string) bool {
+	value := config["resources.cpu."+pool+".core_scheduling"]
+	if pool == models.CPUPoolDedicated {
+		return shared.IsTrueOrEmpty(value)
+	}
+
+	return shared.IsTrue(value)
 }

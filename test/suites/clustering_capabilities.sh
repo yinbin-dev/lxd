@@ -187,6 +187,35 @@ test_clustering_capabilities() {
   LXD_DIR="${LXD_ONE_DIR}" lxc cluster unset node1 resources.cpu.dedicated
   LXD_DIR="${LXD_ONE_DIR}" lxc cluster unset node1 resources.cpu.shared
 
+  sub_test "The core scheduling keys of the CPU pools are validated"
+  if err_msg="$(LXD_DIR="${LXD_ONE_DIR}" lxc cluster set node1 resources.cpu.shared.core_scheduling=maybe 2>&1)"; then
+    echo "ERROR: A core scheduling key that is not a boolean was accepted"
+    exit 1
+  fi
+
+  [[ "${err_msg}" == *'Invalid cluster configuration key "resources.cpu.shared.core_scheduling" value'* ]]
+
+  if ! grep -qF "core scheduling: yes" "${LXD_ONE_DIR}/lxd.log"; then
+    echo "==> SKIP: The host has no core scheduling, the cookies of the CPU pools need SMT"
+  else
+    sub_test "Core scheduling is on in the dedicated pool and off in the shared pool by default"
+    LXD_DIR="${LXD_ONE_DIR}" lxc launch testimage c-core-dedicated --target node1 -c limits.cpu=2 -c limits.cpu.pool=dedicated
+    LXD_DIR="${LXD_ONE_DIR}" lxc launch testimage c-core-shared --target node1 -c limits.cpu=2
+    [ "$(_clustering_capabilities_core_cookie c-core-dedicated)" != "0" ]
+    [ "$(_clustering_capabilities_core_cookie c-core-shared)" = "0" ]
+
+    sub_test "The core scheduling keys apply at the next start of an instance"
+    LXD_DIR="${LXD_ONE_DIR}" lxc cluster set node1 resources.cpu.dedicated.core_scheduling=false resources.cpu.shared.core_scheduling=true
+    [ "$(_clustering_capabilities_core_cookie c-core-dedicated)" != "0" ]
+    LXD_DIR="${LXD_ONE_DIR}" lxc restart --force c-core-dedicated c-core-shared
+    [ "$(_clustering_capabilities_core_cookie c-core-dedicated)" = "0" ]
+    [ "$(_clustering_capabilities_core_cookie c-core-shared)" != "0" ]
+
+    LXD_DIR="${LXD_ONE_DIR}" lxc delete --force c-core-dedicated c-core-shared
+    LXD_DIR="${LXD_ONE_DIR}" lxc cluster unset node1 resources.cpu.dedicated.core_scheduling
+    LXD_DIR="${LXD_ONE_DIR}" lxc cluster unset node1 resources.cpu.shared.core_scheduling
+  fi
+
   sub_test "A prefer_dedicated request gets dedicated CPUs above the reserve of the member, and shared CPUs if not"
   LXD_DIR="${LXD_ONE_DIR}" lxc cluster set node1 resources.cpu.dedicated.reserve=0
   LXD_DIR="${LXD_ONE_DIR}" lxc launch testimage c-prefer --target node1 -c limits.cpu=2 -c limits.cpu.pool=prefer_dedicated
@@ -295,4 +324,22 @@ _clustering_capabilities_assert_held() {
   local count="${2}"
 
   LXD_DIR="${LXD_ONE_DIR}" lxc query /1.0/cluster/capabilities | jq --exit-status --arg m "${member}" --argjson n "${count}" '[.[] | select($m == "" or .member == $m) | .cpus[] | select(.held)] | length == $n'
+}
+
+# _clustering_capabilities_core_cookie prints the core scheduling cookie of the init process of the instance, with
+# prctl(PR_SCHED_CORE, PR_SCHED_CORE_GET).
+_clustering_capabilities_core_cookie() {
+  local pid
+  pid="$(LXD_DIR="${LXD_ONE_DIR}" lxc list -f csv -c p "${1}")"
+  python3 -c '
+import ctypes
+import sys
+
+libc = ctypes.CDLL(None, use_errno=True)
+cookie = ctypes.c_ulonglong(0)
+if libc.prctl(62, 0, int(sys.argv[1]), 0, ctypes.byref(cookie)) != 0:
+    sys.exit("prctl: errno %d" % ctypes.get_errno())
+
+print(cookie.value)
+' "${pid}"
 }
